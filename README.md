@@ -1,0 +1,90 @@
+![Big Boss: a bandana and an eye patch](header.svg)
+
+# Big Boss (Claude Code plugin)
+
+Big Boss mode runs work as rounds of small teams. One team per task: Haiku scouts, Sonnet builds, Opus audits. Team
+sizes come from the critical path. One merge team brings everything in, and the main session does one final audit.
+
+A gate (a hook) stands between the main session and its helpers. With the mode on it refuses any helper launch that is
+not a piece of a chart you said go to, and it refuses the usual ways around the chart.
+
+## A confession
+
+**The agent may still deviate slightly.** The gate reads words and file paths. It is a guard against drift, not a lock.
+
+It cannot see:
+
+- a script or a wildcard that hides a folder's name,
+- clicks on the screen,
+- which chart the agent actually showed you,
+- what the agent wrote in a helper's brief,
+- whether the lessons it wrote down are true.
+
+It can also refuse an honest command now and then, because a word in it looked like a way around. When that happens
+the agent should tell you and word the command another way.
+
+So read the chart before you say go, and read the report at the end. The gate makes the method hard to skip by
+accident. It does not make the agent trustworthy.
+
+## Needs
+
+- Claude Code with plugin support.
+- Python 3.10 or newer, as `python3`, `python` or `py`. No packages.
+- A `sh` on the search path. Mac and Linux have one. On Windows, Git for Windows brings it.
+
+If no Python is found, every watched tool call is refused with a message that says so.
+
+## Install
+
+```
+claude plugin marketplace add SlappySilver/bigboss
+claude plugin install bigboss@bigboss-local
+```
+
+Start a new session and type `/bigboss`. If another command has that name, type `/bigboss:bigboss`.
+
+- `/bigboss` switches the mode on for that session. Only your own typed message does this.
+- `/bigboss off` switches it off. Only your own typed message does this too.
+
+Do not install it twice (as a plugin and by hand in `~/.claude/settings.json`): the gate would run twice on every call.
+
+## What a round looks like
+
+1. The agent asks for all the tasks and reads each one back.
+2. It charts them: teams, helpers, estimated minutes.
+3. You say go. A go is short and plain: "go", "yes", "go ahead". "Go when ready" is not a go.
+4. Scouts, then builders, then auditors, in that order. After each group the chart is redone from what was learned.
+5. One merge team brings all the work in at once and tests the whole.
+6. The main session audits, writes down what went wrong as lessons, and reports.
+
+## What is in it
+
+- `bigboss/skills/bigboss/SKILL.md`: the steps of a round.
+- `bigboss/skills/bigboss/gate.py`: the gate. Its state (sessions in the mode, confirmed plans, the round lock, the
+  lessons and the rounds ledger) is kept in `~/.claude/bigboss-state`, outside the plugin, so an update never wipes it.
+- `bigboss/skills/bigboss/critical_path.py`: critical path, slack, peak workers and a timeline for a plan.
+- `bigboss/skills/bigboss/test_gate.py`: `python test_gate.py` proves the gate's rules in a temp folder.
+- `bigboss/hooks/hooks.json`: wires the gate to your messages and to the tools that launch, run or write.
+
+## Tested on
+
+- Windows 11 with Python 3.12: 220 test cases pass.
+- Linux (WSL2) with Python 3.13: 218 test cases pass. Two cases are about Windows spellings of a path and are skipped.
+- Mac: never run.
+
+The plugin install itself (the two `claude plugin` commands) has not been tried on a clean machine.
+
+## Known limits
+
+- Everything in the confession above.
+- The gate guards the programs other hooks usually start (`node`, `bash`, `sh`, `bun` and a few more). If one of your
+  hooks starts something else, add its name to `HOOK_PROGS` in `gate.py`.
+- Outside Windows, only Python's library folder is guarded, not the whole Python install.
+- A helper's own tool calls are not charted. The gate watches the session that launches helpers.
+- A re-chart may grow a round to 18 helpers and add two Opus. More needs a new chart and your go.
+
+## Licence
+
+All rights reserved. You may install and use it. Ask before you copy or change the code.
+
+By SlappySilver.

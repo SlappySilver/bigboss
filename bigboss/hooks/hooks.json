@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'for p in python3 python py; do \"$p\" -c \"import sys; sys.exit(sys.version_info < (3, 10))\" </dev/null 2>/dev/null && exec \"$p\" -I -S \"$0\"; done; exit 0' \"${CLAUDE_PLUGIN_ROOT}/skills/bigboss/gate.py\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Agent|Task|ScheduleWakeup|Workflow|SendMessage|Bash|PowerShell|Edit|Write|NotebookEdit|CronCreate|RemoteTrigger|Monitor|Artifact|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'for p in python3 python py; do \"$p\" -c \"import sys; sys.exit(sys.version_info < (3, 10))\" </dev/null 2>/dev/null && exec \"$p\" -I -S \"$0\"; done; echo \"big boss: no Python 3.10 or newer was found, so the gate cannot check this call\" >&2; exit 2' \"${CLAUDE_PLUGIN_ROOT}/skills/bigboss/gate.py\"",
+            "timeout": 20,
+            "statusMessage": "big boss gate"
+          }
+        ]
+      }
+    ]
+  }
+}

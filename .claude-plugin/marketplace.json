@@ -1,0 +1,12 @@
+{
+  "name": "bigboss-local",
+  "owner": { "name": "SlappySilver" },
+  "description": "Big Boss mode for Claude Code.",
+  "plugins": [
+    {
+      "name": "bigboss",
+      "source": "./bigboss",
+      "description": "Big Boss mode: Haiku scouts, Sonnet builds, Opus audits, sized by the critical path, with a launch gate."
+    }
+  ]
+}
