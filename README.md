@@ -27,7 +27,7 @@ job in two does.
 After each group reports, the chart is redone with the real times, so the plan follows what was learned and not the
 first guess.
 
-## A confession
+## Known weaknesses
 
 **The agent may still deviate slightly.** The gate reads words and file paths. It is a guard against drift, not a lock.
 
@@ -95,7 +95,7 @@ The plugin install itself (the two `claude plugin` commands) has not been tried 
 
 ## Known limits
 
-- Everything in the confession above.
+- Everything under "Known weaknesses" above.
 - The gate guards the programs other hooks usually start (`node`, `bash`, `sh`, `bun` and a few more). If one of your
   hooks starts something else, add its name to `HOOK_PROGS` in `gate.py`.
 - Outside Windows, only Python's library folder is guarded, not the whole Python install.
