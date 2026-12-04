@@ -76,14 +76,31 @@ Do not install it twice (as a plugin and by hand in `~/.claude/settings.json`): 
 5. One merge team brings all the work in at once and tests the whole.
 6. The main session audits, writes down what went wrong as lessons, and reports.
 
-## What is in it
+## Commands
 
-- `bigboss/skills/bigboss/SKILL.md`: the steps of a round.
-- `bigboss/skills/bigboss/gate.py`: the gate. Its state (sessions in the mode, confirmed plans, the round lock, the
-  lessons and the rounds ledger) is kept in `~/.claude/bigboss-state`, outside the plugin, so an update never wipes it.
-- `bigboss/skills/bigboss/critical_path.py`: critical path, slack, peak workers and a timeline for a plan.
-- `bigboss/skills/bigboss/test_gate.py`: `python test_gate.py` proves the gate's rules in a temp folder.
-- `bigboss/hooks/hooks.json`: wires the gate to your messages and to the tools that launch, run or write.
+What you type:
+
+| Command | What it does |
+|---|---|
+| `/bigboss` | Switches the mode on for this session. |
+| `/bigboss off` | Switches the mode off. |
+| `go`, `yes`, `go ahead` | Approves the chart you were just shown. |
+| `cancel <task>` | Takes one task out of the round. |
+
+What the agent runs for you (`python gate.py <command>`):
+
+| Command | What it does |
+|---|---|
+| `check plan.json --target <minutes>` | Charts a plan and checks it against the rules. |
+| `go plan.json --answer "<your words>"` | Records your go for that chart. |
+| `round start --name <round>` | Locks the round. No new task goes in until it ends. |
+| `rechart plan.json --after <pieces> --why "..."` | Redoes the chart after a group reports. |
+| `add plan.json --why "..."` | Adds a helper when something unexpected comes up. |
+| `cancel <task>` | Cancels a task, only after you said so. |
+| `lesson --round <name> --wrong "..." --now "..."` | Writes down what went wrong and what changes. |
+| `round end` | Ends the round, once its lessons are written. |
+| `seven <task>` | Prints a starting plan to edit. |
+| `python test_gate.py` | Proves the gate's rules in a temp folder. |
 
 ## Tested on
 
