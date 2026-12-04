@@ -6,7 +6,7 @@ sizes come from the critical path. One merge team brings everything in, and the 
 A gate (a hook) stands between the main session and its helpers. With the mode on it refuses any helper launch that is
 not a piece of a chart you said go to, and it refuses the usual ways around the chart.
 
-## It runs on the critical path
+## Critical path
 
 **Every round is sized by the critical path, and no helper starts before the chart exists.**
 
