@@ -104,8 +104,8 @@ What the agent runs for you (`python gate.py <command>`):
 
 ## Tested on
 
-- Windows 11 with Python 3.12: 220 test cases pass.
-- Linux (WSL2) with Python 3.13: 218 test cases pass. Two cases are about Windows spellings of a path and are skipped.
+- Windows 11 with Python 3.12: 233 test cases pass.
+- Linux (WSL2) with Python 3.13: 231 test cases pass. Two cases are about Windows spellings of a path and are skipped.
 - Mac: never run.
 
 The plugin install itself (the two `claude plugin` commands) has not been tried on a clean machine.
@@ -117,6 +117,8 @@ The plugin install itself (the two `claude plugin` commands) has not been tried 
   hooks starts something else, add its name to `HOOK_PROGS` in `gate.py`.
 - Outside Windows, only Python's library folder is guarded, not the whole Python install.
 - A helper's own tool calls are not charted. The gate watches the session that launches helpers.
+- A helper may message the main session only to add or remove men (a first line with "split: yes", `ADD:` or
+  `REMOVE:`). The gate reads the words: it cannot tell whether the split is real.
 - A re-chart may grow a round to 18 helpers and add two Opus. More needs a new chart and your go.
 
 ## Support

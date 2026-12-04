@@ -1,7 +1,7 @@
 {
   "name": "bigboss",
   "displayName": "Big Boss",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Big Boss mode: rounds of small teams, one per task (Haiku scouts, Sonnet builds, Opus audits), sized by the critical path, merged by one merge team, with a gate that refuses any helper launch outside a chart the user said go to.",
   "author": { "name": "SlappySilver" },
   "keywords": ["orchestration", "subagents", "critical-path"]

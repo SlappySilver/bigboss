@@ -543,8 +543,23 @@ ok('no lock module at all (not Windows, not Mac or Linux): a launch is refused, 
    r.returncode == 2 and 'gate error' in r.stderr, r.stderr)
 unlock()
 c, o = call('SendMessage', 'w1', to='w-h', message='new work: build the next thing')
-c2, o2 = call('SendMessage', 'w1', to='main', message='size line')
+c2, o2 = call('SendMessage', 'w1', to='main', message='SIZE: 5 min; split: yes; parts: a | b; I keep: a')
 ok('no round working: a message to a helper by its name is refused, one to someone else is not', c == 2 and c2 == 0, o + o2)
+for want, msg in ((2, 'SIZE: 25 min; split: no; parts: none; I keep: all'), (2, 'Round 2 is done; both runs pass'),
+                  (2, 'SIZE: 9 min; split: yesterday showed no need'), (2, 'I am blocked: I need b.py, which I do not own'),
+                  (2, 'Done. Files changed:\nRemove: old.py deleted\nAdd: new.py'), (2, ''),
+                  (2, 'my report\nNEXT: the audit = 10 min; split: yes; parts: a | b'),
+                  (0, 'SIZE: 40 min; Split:  YES; parts: a | b; I keep: a'), (0, 'bk-osw SIZE: 40 min; split: yes; parts: a | b'),
+                  (0, 'ADD: the audit grew to 3 files, a second man takes b.py'), (0, 'remove: nothing left for me')):
+    c, o = call('SendMessage', 'w1', to='main', message=msg)
+    ok(f"a helper's message to the dispatcher ({msg[:28]!r}): " + ('refused' if want else 'let through'),
+       c == want and ('add or remove men' in o) == bool(want), o)
+c, o = call('SendMessage', 'w1', to=' main ', message='SIZE: 25 min; split: no')
+log = open(os.path.join(os.environ['BIGBOSS_STATE'], 'messages.log'), encoding='utf8').read()
+ok('a space around the address changes nothing, and the log marks a refused message',
+   c == 2 and 'to=main REFUSED: SIZE: 25 min; split: no' in log and 'to=main: SIZE: 40 min' in log, o + log[-300:])
+c, o = call('SendMessage', 'w1', to='teammate', message='SIZE: 25 min; split: no')
+ok('a message to a teammate is not held to the add-or-remove rule', c == 0, o)
 lib = os.path.dirname(os.__file__)
 c, o = call('Write', file_path=os.path.join(lib, 're.py'))
 c2, o2 = call('Write', file_path=os.path.join(sys.base_prefix, 'python312._pth'))

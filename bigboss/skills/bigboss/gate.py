@@ -665,13 +665,25 @@ def guard(data, sid):
         return _refuse('this tool starts helpers of its own or moves the session out of the gate. It runs only when the '
                        'user asks for it in their latest message.')
     if tool in ('SendMessage', 'mcp__ccd_session_mgmt__send_message'):
-        to = str(ti.get('to') or ti.get('session_id') or '')
-        with open(os.path.join(STATE, 'messages.log'), 'a', encoding='utf8') as f:
-            f.write(f"{time.strftime('%Y-%m-%d %H:%M')} {sid[:8]} round={'yes' if working else 'no'} to={to}: "
-                    f"{' '.join(str(ti.get('message') or '').split())[:200]}\n")
+        to, msg = str(ti.get('to') or ti.get('session_id') or '').strip(), str(ti.get('message') or '')
         mine = [i.lower() for x in _load('stamp.json').get('plans', []) if x.get('session') == sid for i in x.get('done', [])]
+        why = ''
         if not working and (re.match(r'a[0-9a-f]{12,}$', to) or any(to.lower().startswith(i) for i in mine)):
-            return _refuse('no round is working: a message to a helper is new work outside a round. Chart it.')
+            why = 'no round is working: a message to a helper is new work outside a round. Chart it.'
+        # only a helper writes to "main", and every such message makes the dispatcher read its whole context again.
+        # Its FIRST line decides (one word, the piece's id, may stand before it).
+        # shortcut: it reads the words, so a helper that writes "split: yes" untruthfully gets through.
+        elif to.lower() == 'main' and not re.match(r'(\S+\s+)?(size:.*split:\s*yes\b|(add|remove)\s*:)',
+                                                   msg.strip().split('\n')[0], re.I):
+            why = ('the dispatcher is messaged only to add or remove men: the first line is a size line that says '
+                   '"split: yes", or starts with ADD: or REMOVE: and says why. Write everything else (your size line, '
+                   'progress, results) in your notes on the board; your report reaches the dispatcher when you '
+                   'finish. Blocked? End your turn with the question as your report.')
+        with open(os.path.join(STATE, 'messages.log'), 'a', encoding='utf8') as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M')} {sid[:8]} round={'yes' if working else 'no'} "
+                    f"to={to}{' REFUSED' if why else ''}: {' '.join(msg.split())[:200]}\n")
+        if why:
+            return _refuse(why)
     cwd = ti.get('cwd')
     if isinstance(cwd, str) and cwd and (any(_inside(cwd, d) for d in (HERE, STATE, os.path.join('~', '.claude')))
                                          or '.claude' in os.path.normcase(os.path.realpath(cwd)).split(os.sep)):
