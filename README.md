@@ -69,6 +69,8 @@ Do not install it twice (as a plugin and by hand in `~/.claude/settings.json`): 
 
 ## What a round looks like
 
+0. The first time, the agent shows how much memory your PC has and asks how much the helpers may use. You answer
+   with one number, like "16 GB", no more than what is free. No helper starts without it.
 1. The agent asks for all the tasks and reads each one back.
 2. It charts them: teams, helpers, estimated minutes.
 3. You say go. A go is short and plain: "go", "yes", "go ahead". "Go when ready" is not a go.
@@ -91,6 +93,7 @@ What the agent runs for you (`python gate.py <command>`):
 
 | Command | What it does |
 |---|---|
+| `ram --use <GB>` | Sets how much memory the helpers may use. Only your own number counts. |
 | `check plan.json --target <minutes>` | Charts a plan and checks it against the rules. |
 | `go plan.json --answer "<your words>"` | Records your go for that chart. |
 | `round start --name <round>` | Locks the round. No new task goes in until it ends. |
@@ -104,9 +107,9 @@ What the agent runs for you (`python gate.py <command>`):
 
 ## Tested on
 
-- Windows 11 with Python 3.12: 233 test cases pass.
-- Linux (WSL2) with Python 3.13: 231 test cases pass. Two cases are about Windows spellings of a path and are skipped.
-- Mac: never run.
+- Windows 11 with Python 3.12: 255 test cases pass.
+- Linux (WSL2) with Python 3.13: 253 test cases pass. Two cases are about Windows spellings of a path and are skipped.
+- Mac: never run. The memory read for Mac is untried.
 
 The plugin install itself (the two `claude plugin` commands) has not been tried on a clean machine.
 
@@ -119,6 +122,10 @@ The plugin install itself (the two `claude plugin` commands) has not been tried 
 - A helper's own tool calls are not charted. The gate watches the session that launches helpers.
 - A helper may message the main session only to add or remove men (a first line with "split: yes", `ADD:` or
   `REMOVE:`). The gate reads the words: it cannot tell whether the split is real.
+- The memory limit is checked when a helper starts, not while it runs. It counts all memory that went since the
+  round started, so another program you open counts too, and memory you free by closing one lets the helpers take that much more.
+  If the memory cannot be read, the limit is shown but not
+  enforced.
 - A re-chart may grow a round to 18 helpers and add two Opus. More needs a new chart and your go.
 
 ## Support

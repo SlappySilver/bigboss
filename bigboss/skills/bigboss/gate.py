@@ -2,6 +2,8 @@
 arguments (JSON on stdin). The dispatcher runs the commands (every one takes --session <id>):
 
     on / off                         put this session under the gate / take it out (the /bigboss command does this)
+    ram [--use <GB>]                 show the PC's memory / set how much the helpers may use (the user's own number). No
+                                     piece launches without it, or once that much has gone since the round started.
     seven <task>                     print a starting plan (4 haiku, 2 sonnet, 1 opus, the dispatcher) to edit
     check plan.json --target <min>   judge the plan and print the chart. Nothing may launch yet.
     go plan.json --answer "<reply>"  the user saw the chart and said go: their reply, quoted. Now pieces may launch.
@@ -83,7 +85,7 @@ SHELL_KEYS = ('command', 'input', 'code')                                       
 # gate.py needs a command word after it: without one it reads a hook call from its input, and a piped line would be
 # taken for the user's own message. Only the flags -X utf8 and -B: -i would run piped code inside the gate.
 RUN_GATE = (r'python[\d.]*(\.exe)?["\']?[ \t]+(-x[ \t]+utf8[ \t]+|-b[ \t]+)*["\']?[^\s"\'<>|;&]*skills/bigboss/'
-            r'(gate\.py["\']?[ \t]+(on|off|seven|check|go|round|rechart|add|cancel|lesson)\b|(test_gate|critical_path)\.py)')
+            r'(gate\.py["\']?[ \t]+(on|off|ram|seven|check|go|round|rechart|add|cancel|lesson)\b|(test_gate|critical_path)\.py)')
 HOME_SETTINGS = r'(~|\$home|\$env:userprofile|%userprofile%|users/[^/\s"\']+)/(\.claude|claude~\d)/settings'
 SETTINGS = ('settings.json', 'settings.local.json')   # in ANY .claude folder: a project's own file can carry hook switches
 # shortcut: reads words, so `grep claude -r .` is refused too; narrow it when that costs real work
@@ -214,6 +216,65 @@ def _last(session):
     return (_prompts(session) or [{}])[-1].get('text', '')
 
 
+def _mem():
+    """(total, free) of the PC's memory in GB, or None when it cannot be read (then the limit is shown, not enforced)."""
+    try:
+        fake = os.path.join(STATE, 'mem-test.json')   # the tests' stand-in for the PC; the state folder is guarded
+        if os.environ.get('BIGBOSS_STATE') and os.path.exists(fake):   # never in the real state folder: a planted file is not believed
+            d = json.load(open(fake, encoding='utf8'))
+            return float(d['total']), float(d['free'])
+        if WIN:
+            import ctypes
+
+            class M(ctypes.Structure):
+                _fields_ = [('len', ctypes.c_uint32), ('load', ctypes.c_uint32)] + [(n, ctypes.c_uint64) for n in 'tp ap tf af tv av ex'.split()]
+            m = M(len=ctypes.sizeof(M))
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+                return None
+            return m.tp / 2**30, m.ap / 2**30
+        if os.path.exists('/proc/meminfo'):
+            kb = {l.split(':')[0]: int(l.split()[1]) for l in open('/proc/meminfo') if ':' in l}
+            return kb['MemTotal'] / 2**20, kb['MemAvailable'] / 2**20
+        import subprocess   # Mac. shortcut: never run on a Mac, upgrade when someone tests it there
+        vm = subprocess.check_output(['/usr/bin/vm_stat'], text=True)
+        pages = sum(int(re.search(rf'Pages {k}:\s+(\d+)', vm).group(1)) for k in ('free', 'inactive'))
+        return (int(subprocess.check_output(['/usr/sbin/sysctl', '-n', 'hw.memsize'])) / 2**30,
+                pages * int(re.search(r'page size of (\d+)', vm).group(1)) / 2**30)
+    except Exception:   # noqa: BLE001
+        return None
+
+
+def _mem_line():
+    m, use = _mem(), _load('ram.json').get('use')
+    return ((f'MEMORY: the PC has {m[0]:.0f} GB, {m[1]:.1f} GB free now. ' if m else 'MEMORY: cannot be read on this system, so the limit is not enforced. ')
+            + (f'The helpers may use {use:g} GB (the user\'s limit).' if use else
+               'NO LIMIT SET: ask the user how much memory the helpers may use, then run `gate.py ram --use <GB>`. No piece launches before that.'))
+
+
+def ram(use, session):
+    """The user's memory limit for the helpers, in GB. Only their own number sets it."""
+    if not use:
+        print(_mem_line())
+        return 0
+    try:
+        n = float(use)
+    except ValueError:
+        n = 0
+    said = [float(x) for x in re.findall(r'(?<![\d.])(\d+(?:\.\d+)?)\s*(?:gb|g|gigs?|gigabytes?)\b', _last(session), re.I)]
+    m = _mem()
+    if n <= 0 or set(said) != {n} or not _asks(_last(session), r'\d', True):
+        print(f"RAM REFUSED: the limit is the user's number: their latest message must name it in GB (e.g. '16 GB'), name "
+              'no other amount in GB, and not be a question or a no. Ask them how much memory the helpers may use.')
+        return 1
+    if m and n > m[1]:   # a limit above what is free could never be reached: the PC would run dry first
+        print(f'RAM REFUSED: {n:g} GB is more than is free now ({m[1]:.1f} GB of {m[0]:.0f}). Tell the user both numbers '
+              'and ask again.')
+        return 1
+    _dump('ram.json', {**_load('ram.json'), 'use': n})
+    print(_mem_line())
+    return 0
+
+
 def switch(on, session):
     if not on and not _asks(_last(session), OFF.pattern, True):
         print("OFF REFUSED: only the user turns the mode off: their latest message must say '/bigboss off'. "
@@ -231,7 +292,7 @@ def switch(on, session):
     with open(SESSIONS + '.tmp', 'w', encoding='utf8') as f:
         f.write('\n'.join(s) + ('\n' if s else ''))
     _swap(SESSIONS)
-    print(f"big boss mode {'ON' if on else 'OFF'} for session {session}")
+    print(f"big boss mode {'ON' if on else 'OFF'} for session {session}" + ('\n' + _mem_line() if on else ''))
     return 0
 
 
@@ -270,6 +331,11 @@ def round_cmd(what, session, nothing_lost='', name=''):
         w.append(session)
         started[session] = time.time()
         names[session] = name.strip()
+        rm = _load('ram.json')   # the round's memory use is counted from here
+        rm.setdefault('base', {}).pop(session, None)
+        if _mem():
+            rm['base'][session] = _mem()[1]
+        _dump('ram.json', rm)
     else:
         t0 = started.get(session)   # absent for a round started before this rule: let it end
         left = [i for x in _load('stamp.json').get('plans', []) if x.get('session') == session and x.get('go')
@@ -435,6 +501,7 @@ def check(plan_path, target, session):
                   'left': {p['id']: p['model'] for p in data['pieces'] if p['model'] != 'main'},
                   'predicted': r['total'], 'target': target, 'task': data.get('task'), **_shape(data)})
     _save_stamp({'plans': plans})
+    print(_mem_line())
     print(f"CHART READY ({r['total']:.1f} min). NOTHING MAY LAUNCH YET. Show the user every task, its team and the "
           f"estimated time; when they answer, run: python gate.py go \"{plan_path}\" --session {session} --answer \"<their reply>\"")
     return 0
@@ -730,6 +797,20 @@ def launch(ti, sid):
                 if early:
                     return _refuse(f"piece '{pid}' waits for {', '.join(early)}, which never started. The order is "
                                    "haiku -> sonnet -> opus: launch those first.")
+                rm, m = _load('ram.json'), _mem()
+                if not rm.get('use'):
+                    return _refuse('no memory limit is set. ' + _mem_line())
+                if m:
+                    # shortcut: counts everything on the PC that took memory since the round started, not only the
+                    # helpers; upgrade when a per-helper figure has been measured
+                    if sid not in rm.setdefault('base', {}):   # a round started before this rule
+                        rm['base'][sid] = m[1]
+                        _dump('ram.json', rm)
+                    base = rm['base'][sid]
+                    if base - m[1] >= rm['use']:
+                        return _refuse(f"memory: {base - m[1]:.1f} GB has gone since the round started and the user's limit "
+                                       f"for the helpers is {rm['use']:g} GB ({m[1]:.1f} GB free now). Wait for a helper to "
+                                       'finish, or re-chart with fewer men alive at once. Tell the user.')
                 del x['left'][pid]
                 x.setdefault('done', []).append(pid)
                 x.setdefault('launched', {})[pid] = time.time()
@@ -802,6 +883,8 @@ def cli(a):
     s = _opt(a, '--session')
     if a[:1] in (['on'], ['off']):
         return (switch(a[0] == 'on', s))
+    if a[:1] == ['ram']:
+        return ram(_opt(a, '--use'), s)
     if a[:1] == ['seven']:
         t = a[1] if len(a) > 1 else 'task'
         print(json.dumps({'task': t, 'ask': {'words': '', 'reading': ''}, 'counts': '', 'pieces': [

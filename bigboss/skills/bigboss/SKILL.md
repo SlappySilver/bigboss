@@ -24,6 +24,11 @@ piped into the gate. The hook itself starts it as `python -I -S gate.py` (in the
 every call when it was started any other way, so no start-up file of Python runs before it.
 
 - On (`/bigboss`): run `G on --session <id>`, tell the user in one line that Big Boss mode is on, then start at step 1.
+  `on` prints the PC's memory (total and free). If it says NO LIMIT SET, tell the user both numbers and ask how much
+  memory the helpers may use; when they answer with a number in GB, run `G ram --use <their number> --session <id>`.
+  The gate takes only the user's own number (one number in their message, not above what is free), refuses every launch until a limit is set, and refuses a launch once
+  that much memory has gone since the round started: then wait for a helper to finish or re-chart with fewer men
+  alive at once, and tell the user. Put the limit in every brief as the helper's memory cap.
   The gate refuses `on` unless that session's latest message asks for Big Boss mode (`/bigboss`, "big boss mode",
   "use big boss"; a mention of the name is not an ask): only a session's own user puts
   it under the gate. After `/bigboss off` it comes back on only when they type `/bigboss` again.
