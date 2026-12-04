@@ -119,6 +119,10 @@ The plugin install itself (the two `claude plugin` commands) has not been tried 
 - A helper's own tool calls are not charted. The gate watches the session that launches helpers.
 - A re-chart may grow a round to 18 helpers and add two Opus. More needs a new chart and your go.
 
+## Support
+
+If the plugin saves you time: [ko-fi.com/slappysilver](https://ko-fi.com/slappysilver).
+
 ## Licence
 
 All rights reserved. You may install and use it. Ask before you copy or change the code.
