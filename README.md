@@ -8,6 +8,27 @@ sizes come from the critical path. One merge team brings everything in, and the 
 A gate (a hook) stands between the main session and its helpers. With the mode on it refuses any helper launch that is
 not a piece of a chart you said go to, and it refuses the usual ways around the chart.
 
+## It runs on the critical path
+
+**Every round is sized by the critical path, and no helper starts before the chart exists.**
+
+What that is, in plain words: write down every piece of work, how long it takes, and which pieces must wait for
+which. Follow each chain of waiting from start to finish and add up the minutes. The longest chain is the critical
+path. The round can never finish sooner than that chain, however many helpers you add.
+
+So the chart answers two questions before anything launches:
+
+- **How long will the round take?** As long as the longest chain.
+- **Where does another helper help?** Only on that chain. Splitting a piece on it shortens the round. A helper added
+  anywhere else costs tokens and saves no time.
+
+Example: a scout takes 2 minutes, two builders take 10 and 6 side by side, and an auditor takes 8 after both. The
+longest chain is 2 + 10 + 8 = 20 minutes. Speeding up the 6-minute builder changes nothing. Splitting the 10-minute
+job in two does.
+
+After each group reports, the chart is redone with the real times, so the plan follows what was learned and not the
+first guess.
+
 ## A confession
 
 **The agent may still deviate slightly.** The gate reads words and file paths. It is a guard against drift, not a lock.
