@@ -1,5 +1,3 @@
-![Big Boss: a bandana and an eye patch](header.svg)
-
 # Big Boss (Claude Code plugin)
 
 Big Boss mode runs work as rounds of small teams. One team per task: Haiku scouts, Sonnet builds, Opus audits. Team
