@@ -111,11 +111,8 @@ THE ROUND
     - a check two helpers in a row have skipped gets its own man at once;
     - a fault found at the merge gets a man of its own beside the auditor.
     THE MEN SIZE THE WORK TOO: each agent says how much work it will be and whether it can be split. Every brief orders two things, and the dispatcher acts on both:
-    - SIZE LINE, within the agent's first 2 minutes, written at the top of its notes. The agent messages the
-      dispatcher (SendMessage to "main") ONLY when men must be added or removed: "split: yes", a job that grew past
-      its minutes, or a man with nothing left to do. On "split: no" it stays quiet (every wake-up makes the
-      dispatcher read its whole context again); the dispatcher reads the size lines on the board at the re-chart.
-      The line: `SIZE: <minutes I expect> min; split: yes/no; parts: <part A = these files or this
+    - SIZE LINE, within the agent's first 2 minutes, sent to the dispatcher (SendMessage to "main") and written at
+      the top of its notes: `SIZE: <minutes I expect> min; split: yes/no; parts: <part A = these files or this
       question> | <part B ...>; I keep: <part>`. On "split: yes" the dispatcher launches a man for each other part
       at once (separate files or a read-only question; the first man is told by a fact message which part left).
     - NEXT-MAN LINE, last line of every report: `NEXT: <what the next level must do> = <minutes>; split: yes/no;
