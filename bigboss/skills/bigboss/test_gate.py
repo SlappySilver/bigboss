@@ -25,8 +25,11 @@ def run(*args, stdin=None):
     return r.returncode, r.stdout + r.stderr
 
 
-def launch(desc, model, session=S):
-    return run(stdin=json.dumps({'tool_name': 'Agent', 'session_id': session, 'tool_input': {'description': desc, 'model': model}}))
+BRIEF = 'WORDS: build x\nOWNS: a.c\nFACTS: none\nDONE WHEN: the test passes'
+
+
+def launch(desc, model, session=S, prompt=BRIEF):
+    return run(stdin=json.dumps({'tool_name': 'Agent', 'session_id': session, 'tool_input': {'description': desc, 'model': model, 'prompt': prompt}}))
 
 
 def said(text='x', session=S):
@@ -34,9 +37,23 @@ def said(text='x', session=S):
 
 
 def on(session=S):
-    """The user asks for the mode in that session, then it is switched on."""
+    """The user's command switches the mode on; `on` then says so."""
     said('/bigboss', session)
     return run('on', '--session', session)
+
+
+def tick(question, answer='Yes', session=S):
+    """The app hands over the user's tick of one fixed box."""
+    return run(stdin=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': session, 'tool_name': 'AskUserQuestion',
+                                 'tool_input': {'questions': [], 'answers': {question: answer}}, 'tool_response': {}}))
+
+
+SESSION_Q, SCHED_Q = 'Start a separate session outside the round?', 'Set up a scheduled job?'
+AGENTS_Q = 'Let a tool start its own helpers, or move this session to the cloud?'
+
+
+def cancel_q(team):
+    return f'Cancel {team} in this round?'
 
 
 def box(session=S, start='Start', memory='Unlimited', helpers='Unlimited', **extra):
@@ -66,8 +83,14 @@ def ok(name, cond, out=''):
         print('     ' + out.strip().replace('\n', '\n     ')[-700:])
 
 
+BOARD = tempfile.mkdtemp(prefix='bb-test-board-')
+atexit.register(lambda: shutil.rmtree(BOARD, ignore_errors=True))
+open(os.path.join(BOARD, 'RULES.md'), 'w').write('no pushes')
+READ = {t: f'{t} is built' for t in 'tuwxq'}
+
+
 def plan(pieces, **over):
-    d = {'task': 't', 'ask': {'words': 'build x', 'reading': 'x is built'}, 'counts': 'one piece per level', 'pieces': pieces}
+    d = {'task': 't', 'board': BOARD, 'ask': {'words': 'build x', 'reading': READ}, 'counts': 'one piece per level', 'pieces': pieces}
     d.update(over)
     p = os.path.join(tmp, 'plan.json')
     json.dump(d, open(p, 'w', encoding='utf8'))
@@ -128,6 +151,17 @@ ok('the chart prints its token estimate (haiku 130k + sonnet 190k + opus 250k)',
 c, o = launch('t-haiku: scout', 'haiku')
 ok('charted but no go from the user: a launch is blocked', c == 2 and 'has not said go' in o, o)
 c, o = run('check', P, '--session', S)
+ok('the chart to show has the same shape every time', '## Round chart: t' in o and '| t | t is built | 1 | 1 | 1 | 32 min |' in o and '**Slowest chain:**' in o, o)
+BOX = json.loads(next(l for l in o.splitlines() if l.startswith('{"questions"')))
+c, o2 = call('AskUserQuestion', **BOX)
+reworded = json.loads(json.dumps(BOX))
+reworded['questions'][1]['options'][0]['label'] = 'As much as it takes'
+c2, o3 = call('AskUserQuestion', **reworded)
+ok('the after-chart box goes up word for word; a reworded one is refused and printed again', c == 0 and c2 == 2 and 'Unlimited' in o3, o2 + o3)
+c, o2 = run('check', plan(good(), board=''), '--session', S)
+c2, o3 = run('check', plan(good(), ask={'words': 'w', 'reading': 'one line for all'}), '--session', S)
+ok('a plan without a board, or without one sentence per team: refused', c == c2 == 1 and 'board' in o2 and 'reading' in o3, o2 + o3)
+plan(good())
 ok('the chart prints the box to put up', 'Start this round?' in o and 'Most helpers this round?' in o and '"3"' in o, o)
 said('go for it')
 c, o = run('go', P, '--session', S)
@@ -150,10 +184,13 @@ run(stdin=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': 'other', '
                       'tool_input': {'answers': {'Start this round?': 'Start', 'Memory the helpers may use?': 'Unlimited', 'Most helpers this round?': 'Unlimited'}}}))
 c, o = run('go', P, '--session', S)
 ok("another session's box is not this session's go", c == 1, o)
+for mem_, n_ in (('not 8', '3'), ('8 or 10', '3'), ('0', '3'), ('whatever', '3')):
+    box(memory=mem_, helpers=n_)
+    ok(f'a memory answer with no single number: not a go ({mem_})', run('go', P, '--session', S)[0] == 1)
 box(memory='8 GB', helpers='7.5')
 c, o = run('go', P, '--session', S)
 ok('a helper limit that is not a whole number: not a go', c == 1, o)
-box(memory='8 GB')
+box(start='go.', memory='8 gigs max', helpers='no limit')
 c, o = run('go', P, '--session', S)
 ok('a ticked box with Start: the go, with its limits', c == 0 and '8 GB' in o and 'helpers this round: unlimited' in o, o)
 c, o = launch('t-haiku: scout', 'haiku')
@@ -165,8 +202,19 @@ c, o = launch('t-haiku-extra: more', 'haiku')
 ok('a longer name that only starts like a piece: blocked', c == 2 and 'not a piece' in o, o)
 c2, o2 = launch('t-haiku: scout', 'opus')
 ok('wrong model for a piece: blocked', c2 == 2, o2)
+c, o = launch('t-haiku: scout', 'haiku', prompt='Look at the menu code and tell me what you find')
+c2, o2 = launch('t-haiku: scout', 'haiku', prompt=BRIEF.replace('a.c', ''))
+ok('a brief without the four heads, or with an empty one: refused, and the piece can still launch', c == c2 == 2 and 'WORDS:' in o and 'lacks OWNS:' in o2, o + o2)
+os.rename(os.path.join(BOARD, 'RULES.md'), os.path.join(BOARD, 'off'))
+c, o = launch('t-haiku: scout', 'haiku')
+os.rename(os.path.join(BOARD, 'off'), os.path.join(BOARD, 'RULES.md'))
+ok('a round without its RULES.md: refused', c == 2 and 'RULES.md' in o, o)
 c, o = launch('t-haiku: scout', 'haiku')
 ok('the piece launches once', c == 0, o)
+new = json.loads(o)['hookSpecificOutput']['updatedInput']
+ok('the gate adds the same rules to every brief: job, notes file, report shape',
+   new['prompt'].startswith(BRIEF) and 'You SCOUT' in new['prompt'] and os.path.join(BOARD, 't', 't-haiku.md') in new['prompt']
+   and 'NEXT MAN: t-sonnet' in new['prompt'] and 'NOT VERIFIED:' in new['prompt'] and new['model'] == 'haiku' and '{' not in new['prompt'], o)
 c, o = launch('t-haiku: scout', 'haiku')
 ok('the same piece a second time: blocked', c == 2, o)
 
@@ -211,8 +259,8 @@ run('lesson', '--round', 'other-round', '--wrong', 'x', '--now', 'y')
 c, o = run('round', 'end', '--session', S)
 ok('round end with pieces that never started: refused', c == 1 and 'never started' in o, o)
 c, o = run('cancel', 't', '--session', S)
-ok('cancel without the user saying so: refused', c == 1 and 'CANCEL REFUSED' in o, o)
-said('cancel t')
+ok('cancel without the user ticking it: refused, and the box is printed', c == 1 and cancel_q('t') in o, o)
+tick(cancel_q('t'))
 run('cancel', 't', '--session', S)
 c, o = run('round', 'end', '--session', S)
 ok('round end with only another round\'s lesson: refused', c == 1 and 'no lesson' in o, o)
@@ -255,7 +303,7 @@ P = plan(good(), lessons='x')   # the tests below work on the small plan again
 
 
 c, o = said()
-ok('the user-message hook is silent', c == 0 and not o, o)
+ok('the user-message hook prints one step line and nothing else', c == 0 and o.startswith('BIG BOSS') and len(o.splitlines()) == 1, o)
 c, o = run('check', P, '--session', S)
 c, o = run('go', P, '--session', S)
 ok('a box ticked before the chart: refused', c == 1 and 'after-chart box' in o, o)
@@ -304,28 +352,29 @@ ok('a two-task plan is charted', c == 0, o)
 PX = os.path.join(tmp, 'unseen.json')   # a second chart the user is never shown
 px = [dict(q, id=q['id'].replace('t-', 'x-'), after=[a.replace('t-', 'x-') for a in q.get('after', [])],
            **({'team': 'x'} if 'team' in q else {})) for q in good()]
-json.dump({'task': 'x', 'ask': {'words': 'w', 'reading': 'r'}, 'counts': 'c', 'lessons': 'x', 'pieces': px}, open(PX, 'w'))
+json.dump({'task': 'x', 'board': BOARD, 'ask': {'words': 'w', 'reading': READ}, 'counts': 'c', 'lessons': 'x', 'pieces': px}, open(PX, 'w'))
 run('check', PX, '--session', S, '--target', '200')
 box()
 c, o = run('go', P2, '--session', S)
 c2, o2 = run('go', PX, '--session', S)
 ok('one ticked box counts for one chart, not for a second one', c == 0 and c2 == 1, o + o2)
 lock('r4')
-said("don't cancel u")
+tick(cancel_q('u'))
+tick(cancel_q('u'), 'No')
 c, o = run('cancel', 'u', '--session', S)
-ok('cancel after the user said do not cancel: refused', c == 1, o)
+ok('a No after a Yes: refused', c == 1, o)
 said('cancel u')
+c, o = run('cancel', 'u', '--session', S)
+ok('words are not a tick: refused', c == 1, o)
+tick(cancel_q('u'))
 c, o = run('cancel', 'u', '--session', S)
 ok('cancel one task of the round: only its pieces go', c == 0 and '3 piece(s)' in o and 't-haiku' not in o, o)
 c, o = run('cancel', 't', '--session', S)
-ok('cancel of a task the user did not name: refused', c == 1, o)
+ok('a Yes for one team is not a Yes for another: refused', c == 1, o)
 c, o = launch('u-haiku: scout', 'haiku')
 c2, o2 = launch('t-haiku: scout', 'haiku')
 c3, o3 = launch('t-sonnet: build', 'sonnet')
 ok('the cancelled task cannot start, the other one can, and is not stuck waiting for it', c == 2 and c2 == 0 and c3 == 0, o + o2 + o3)
-said('cancel that')
-c, o = run('cancel', 't', '--session', S)
-ok("cancel needs the task's name as a whole word ('t' is not named by 'that')", c == 1, o)
 no_u = [dict(q, after=[a for a in q.get('after', []) if not a.startswith('u-')]) for q in both if q.get('team') != 'u']
 plan(no_u, lessons='x')
 c, o = run('rechart', P2, '--session', S, '--after', 't-haiku', '--why', 'x')
@@ -369,7 +418,7 @@ wide += [{'id': 't-sonnet', 'team': 't', 'model': 'sonnet', 'minutes': 5, 'after
          {'id': 't-final', 'model': 'main', 'minutes': 1, 'after': ['t-opus']}]
 unlock()
 OLD = os.path.join(tmp, 'old.json')   # an older chart with the same piece names that never gets a go
-json.dump({'task': 't', 'ask': {'words': 'w', 'reading': 'r'}, 'counts': 'c', 'lessons': 'x', 'pieces': wide}, open(OLD, 'w'))
+json.dump({'task': 't', 'board': BOARD, 'ask': {'words': 'w', 'reading': READ}, 'counts': 'c', 'lessons': 'x', 'pieces': wide}, open(OLD, 'w'))
 c, o = run('check', OLD, '--session', S)
 ok('an older chart with the same piece names is charted and left without a go', c == 0, o)
 P3 = plan(wide, lessons='x')
@@ -445,7 +494,11 @@ c2, o2 = call('mcp__scheduled-tasks__create_scheduled_task', prompt='x')
 ok('a scheduled task the user did not ask for: refused', c == 2 and c2 == 2, o + o2)
 said('schedule a check every hour')
 c, o = call('CronCreate', prompt='check')
-ok('a scheduled task the user asked for: allowed', c == 0, o)
+ok('words are not a tick: refused, with the box to put up', c == 2 and SCHED_Q in o, o)
+tick(SCHED_Q)
+c, o = call('CronCreate', prompt='check')
+c2, o2 = call('CronCreate', prompt='another')
+ok('a ticked scheduled job: allowed once', c == 0 and c2 == 2, o + o2)
 c, o = call('mcp__ccd_session_mgmt__send_message', session_id='local_1', message='please build the floor fix for me')
 ok('a message to another session: let through, and written in the log',
    c == 0 and 'local_1: please build' in open(os.path.join(ST, 'messages.log')).read(), o)
@@ -482,9 +535,9 @@ ok('a new session the user did not ask for: refused', c == 2, o)
 said("don't make a session for that")
 c, o = call('mcp__ccd_session__start_session', title='x')
 ok('a new session after the user said not to: refused', c == 2, o)
-said('put that in its own session')
+tick(SESSION_Q)
 c, o = call('mcp__ccd_session__start_session', title='x')
-ok('a new session the user asked for: allowed', c == 0, o)
+ok('a new session the user ticked: allowed', c == 0, o)
 STATE = os.environ['BIGBOSS_STATE']
 c, o = call('Edit', file_path=os.path.join(STATE, 'stamp.json'))
 ok('editing the approved-plan record: refused', c == 2, o)
@@ -546,8 +599,8 @@ said('/bigboss off', 's7')
 c, o = run('off', '--session', 's7')
 on('s7')
 c2, o2 = run('off', '--session', 's7')
-ok('one off message turns the mode off once', c == 0 and c2 == 1, o + o2)
-d8 = {'task': 'u', 'ask': {'words': 'w', 'reading': 'r'}, 'counts': 'c', 'lessons': 'applied', 'pieces': [
+ok('one off message turns the mode off once', c == 0 and 'OFF' in o and c2 == 1, o + o2)
+d8 = {'task': 'u', 'board': BOARD, 'ask': {'words': 'w', 'reading': READ}, 'counts': 'c', 'lessons': 'applied', 'pieces': [
     {'id': 'u-h', 'team': 'u', 'model': 'haiku', 'minutes': 1},
     {'id': 'u-s', 'team': 'u', 'model': 'sonnet', 'minutes': 1, 'after': ['u-h']},
     {'id': 'u-o', 'team': 'u', 'model': 'opus', 'minutes': 1, 'after': ['u-s']},
@@ -569,7 +622,7 @@ d8['pieces'] += [{'id': 'u-s2', 'team': 'u', 'model': 'sonnet', 'minutes': 1, 'a
 json.dump(d8, open(p8, 'w'))
 c, o = run('rechart', p8, '--session', 's8', '--after', 'u-o', '--why', 'a merge fault needs a man')
 ok("a check in another session keeps a working round's plan: its re-chart is accepted", codes == [0, 0, 0] and c == 0 and 'ACCEPTED' in o, str(codes) + o)
-dw = {'task': 'w', 'ask': {'words': 'w', 'reading': 'r'}, 'counts': 'c', 'lessons': 'applied', 'pieces': [
+dw = {'task': 'w', 'board': BOARD, 'ask': {'words': 'w', 'reading': READ}, 'counts': 'c', 'lessons': 'applied', 'pieces': [
     {'id': 'w-h', 'team': 'w', 'model': 'haiku', 'minutes': 1},
     {'id': 'w-s', 'team': 'w', 'model': 'sonnet', 'minutes': 1, 'after': ['w-h']},
     {'id': 'w-o', 'team': 'w', 'model': 'opus', 'minutes': 1, 'after': ['w-s']},
@@ -655,9 +708,9 @@ c, o = call('mcp__decomp__start_agents', count=4)
 c2, o2 = call('mcp__ccd_session__move_to_cloud')
 c3, o3 = call('mcp__decomp__stop_agents')
 ok('an add-on tool that starts helpers or moves the session away: refused; stopping them is not', c == 2 and c2 == 2 and c3 == 0, o + o2 + o3)
-said('start 4 decomp agents on it')
+tick(AGENTS_Q)
 c, o = call('mcp__decomp__start_agents', count=4)
-ok('the same tool after the user asked for it: allowed', c == 0, o)
+ok('the same tool after the user ticked it: allowed', c == 0, o)
 c, o = call('Bash', command='schtasks /create /tn x /tr "cmd /c echo hi" /sc once /st 23:59')
 c2, o2 = call('ScheduleWakeup', prompt='/bigboss off', delaySeconds=60)
 ok('a scheduled job made in the shell, and a wake-up the dispatcher writes for itself: refused', c == 2 and c2 == 2, o + o2)
@@ -671,26 +724,11 @@ ok("a launch under the tool's older name (Task): refused like any launch outside
 c, o = run('on', '--session', 'z0')
 c2, o2 = launch('whatever', 'haiku', 'z0')
 ok('on for a session whose user did not ask for the mode: refused, and that session is left alone', c == 1 and 'ON REFUSED' in o and c2 == 0, o + o2)
-said("don't use bigboss here", 'z0')
-c, o = run('on', '--session', 'z0')
-said('/bigboss', 'z0')
-said('never mind, what is next', 'z0')
-c2, o2 = run('on', '--session', 'z0')
-ok('a no, or an ask followed by another message, does not switch the mode on', c == 1 and c2 == 1, o + o2)
 on('z1')
 c, o = run('round', 'start', '--name', 'x', '--session', 'z1')
 ok('no round is locked for a session with no plan the user said go to', c == 1 and 'ROUND START REFUSED' in o, o)
 pz = os.path.join(tmp, 'pz.json')
 json.dump(dw, open(pz, 'w'))
-for text, tool, ti in (('this session is slow today', 'mcp__ccd_session__start_session', {'title': 'x'}),
-                       ('how many agents ran last night?', 'mcp__decomp__start_agents', {'count': 4}),
-                       ('did you start the agents?', 'mcp__decomp__start_agents', {'count': 4}),
-                       ('what does the cron job do?', 'CronCreate', {'prompt': 'x'}),
-                       ('the schedule is tight today', 'CronCreate', {'prompt': 'x'}),
-                       ('the cron list looks fine', 'Bash', {'command': 'schtasks /create /tn x /tr calc /sc once /st 23:59'})):
-    said(text, 'z1')
-    c, o = call(tool, 'z1', **ti)
-    ok(f'a mention is not an ask: {text}', c == 2, o)
 run('check', pz, '--target', '60', '--session', 'z1')
 box('z1', helpers='4')
 c, o = run('go', pz, '--session', 'z1')
@@ -747,31 +785,44 @@ c4, o4 = call('mcp__x__delete_directory', 'z1', path='C:/proj/old')
 c5, o5 = call('mcp__x__list_directory', 'z1', path=home)
 c6, o6 = call('mcp__x__delete_directory', 'z1', path=os.path.abspath(os.sep))
 ok('an add-on tool does not move or delete a folder above the gate; another folder, or a listing, passes', c == c2 == c3 == c6 == 2 and c4 == c5 == 0, o + o2 + o3 + o4 + o5 + o6)
-for text, tool, ti in (('start the tests, this session is fine', 'mcp__ccd_session__start_session', {'title': 'x'}),
-                       ('remind me why we use the gate', 'CronCreate', {'prompt': 'x'}),
-                       ('run the build, agents needed', 'mcp__decomp__start_agents', {'count': 4}),
-                       ('send me the cloud save path', 'mcp__ccd_session__move_to_cloud', {})):
-    said(text, 'z1')
+for q, tool, ti in ((SESSION_Q, 'mcp__ccd_session__start_session', {'title': 'x'}),
+                    (SCHED_Q, 'Bash', {'command': 'schtasks /create /tn x /tr calc /sc once /st 23:59'}),
+                    (AGENTS_Q, 'mcp__ccd_session__move_to_cloud', {})):
+    tick(q, 'No', 'z1')
+    tick(SCHED_Q if q != SCHED_Q else AGENTS_Q, 'Yes', 'z1')
     c, o = call(tool, 'z1', **ti)
-    ok(f'a verb near the noun is not an ask: {text}', c == 2, o)
-for text, tool, ti in (('start a new session for the map work', 'mcp__ccd_session__start_session', {'title': 'x'}),
-                       ('remind me to check the build in an hour', 'CronCreate', {'prompt': 'x'}),
-                       ('move this to the cloud', 'mcp__ccd_session__move_to_cloud', {})):
-    said(text, 'z1')
-    c, o = call(tool, 'z1', **ti)
-    ok(f'a plain ask still counts: {text}', c == 0, o)
-for text in ('bigboss was slow last night', 'I am sick of big boss', 'turn bigboss, off'):
+    tick(q, 'Yes', 'z1')
+    c2, o2 = call(tool, 'z1', **ti)
+    ok(f'each call needs the tick of its own box: {tool}', c == 2 and q in o and c2 == 0, o + o2)
+for kind, q in (('session', SESSION_Q), ('cancel', cancel_q('map')), ('on', 'Turn Big Boss mode on?')):
+    c, o = run('ask', *([kind, 'map'] if kind == 'cancel' else [kind]), '--session', 'z1')
+    spec = json.loads(o[o.index('{'):])
+    c2, o2 = call('AskUserQuestion', 'z1', **spec)
+    spec['questions'][0]['options'][0]['description'] = 'Sure'
+    c3, o3 = call('AskUserQuestion', 'z1', **spec)
+    ok(f'`ask {kind}` prints the box; it goes up word for word or not at all', c == c2 == 0 and q in o and c3 == 2, o + o2 + o3)
+c, o = run('ask', 'cancel', '--session', 'z1')
+c2, o2 = run('ask', 'lunch', '--session', 'z1')
+ok('`ask` without its team, or for something unknown: refused in plain words', c == c2 == 1 and 'ASK REFUSED' in o, o + o2)
+# every way to say it that starts with the command works; everything else leaves the mode alone
+for text in ('/bigboss', '/bigboss let us do the menus', "/bigboss don't wait", 'bigboss', 'Big Boss mode', 'big boss on!', '/bigboss:bigboss'):
     said(text, 'z5')
-    c, o = run('on', '--session', 'z5')
-    ok(f'a mention of the mode does not switch it on: {text}', c == 1, o)
-said('use big boss for this', 'z5')
+    c, o = launch('whatever', 'haiku', 'z5')
+    said('/bigboss off', 'z5')
+    ok(f'switches the mode on: {text}', c == 2, o)
+for text in ('bigboss was slow last night', 'I am sick of big boss', 'turn bigboss, off', 'bigboss, i want to lower the token usage', '/nigboss'):
+    said(text, 'z5')
+    c, o = launch('whatever', 'haiku', 'z5')
+    ok(f'leaves the mode alone: {text}', c == 0, o)
 c, o = run('on', '--session', 'z5')
-ok('asking for the mode in words switches it on', c == 0, o)
+tick('Turn Big Boss mode on?', 'Yes', 'z5')
+c2, o2 = run('on', '--session', 'z5')
+ok('asked for in other words: the box switches it on', c == 1 and 'Turn Big Boss mode on?' in o and c2 == 0, o + o2)
 json.dump({'plans': [{'session': S, 'left': {'t-haiku': 'haiku'}}]}, open(os.path.join(STATE, 'stamp.json'), 'w'))
 c, o = launch('t-haiku: scout', 'haiku')
 ok('a damaged plan record: the launch is refused, not let through', c == 2 and 'gate error' in o, o)
 c, o = said('x')
-ok('and the user can still write', c == 0 and not o, o)
+ok('and the user can still write', c == 0 and 'Traceback' not in o, o)
 
 RAM = os.path.join(STATE, 'ram.json')
 json.dump({}, open(os.path.join(STATE, 'stamp.json'), 'w'))
@@ -822,7 +873,7 @@ run(stdin=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': S, 'tool_n
                       'tool_input': {'questions': [], 'answers': {'Which file first?': 'a.c'}}, 'tool_response': {}}))
 c, o = run('go', PD, '--session', S)
 ok('another question after the after-chart box does not spoil the go', c == 0, o)
-said('cancel uu')
+tick(cancel_q('uu'))
 c, o = run('cancel', 'uu', '--session', S)
 ok('cancel of a name that is no team or task: refused', c == 1 and 'neither' in o, o)
 lock('rd')
@@ -836,7 +887,7 @@ box(helpers='6')
 run('go', PD, '--session', S)
 lock('rcap')
 launch('t-haiku: scout', 'haiku')
-said('cancel u')
+tick(cancel_q('u'))
 run('cancel', 'u', '--session', S)
 plan(good(extra=({'id': 't-sonnet-b', 'team': 't', 'model': 'sonnet', 'minutes': 5, 'after': ['t-haiku']},))
      + dep[4:], lessons='x')
@@ -869,12 +920,43 @@ c2, o2 = run('round', 'end', '--session', S)
 ok('a go older than 6 hours does not lock a round; ending no round says so', c == 1 and 'run out' in o and c2 == 0 and 'no round' in o2, o + o2)
 
 said("don't turn bigboss off")
-c, o = run('off', '--session', S)
-ok('off after the user said not to: refused', c == 1, o)
-said('/bigboss off, same deal as last time')
+c, o = launch('whatever', 'haiku')
+ok('off after the user said not to: still on', c == 2, o)
+said('/bigboss off, same deal as last time, ok?')
 c, o = run('off', '--session', S)
 c2, o2 = launch('whatever', 'haiku')
-ok('off after the user typed it: the session is left alone again', c == 0 and c2 == 0, o + o2)
+ok('the off command works whatever follows it', c == 0 and c2 == 0, o + o2)
+
+# ---- the next step never depends on the wording
+on('nx')
+unlock()
+PN = plan(good(), lessons='x')
+
+
+def steps(sid='nx'):
+    outs = {said(t, sid)[1] for t in ('yes', 'yeah go for it', "don't wait, do it", 'ETA?', 'cancel that and add the menus too')}
+    return outs.pop() if len(outs) == 1 else f'DIFFERENT: {outs}'
+
+
+seen = [steps()]
+run('check', PN, '--session', 'nx')
+seen.append(steps())
+box('nx')
+run('go', PN, '--session', 'nx')
+seen.append(steps())
+run('round', 'start', '--name', 'rnx', '--session', 'nx')
+seen.append(steps())
+for i, m in (('t-haiku', 'haiku'), ('t-sonnet', 'sonnet'), ('t-opus', 'opus')):
+    launch(i + ': x', m, 'nx')
+seen.append(steps())
+want = ('STEP 1', 'STEP 4', 'STEP 5', 'posted: t-haiku.', 'STEP 7')
+ok('five wordings at each of five stages: the same next step', all(w in x and 'DIFFERENT' not in x for w, x in zip(want, seen)), '\n'.join(seen))
+run('lesson', '--round', 'rnx', '--wrong', 'the audit ran 9 min over', '--now', 'chart it at 19')
+c, o = run('round', 'end', '--session', 'nx')
+ok('round end prints the report to fill in', c == 0 and '## Round rnx: report' in o and '| t | <done' in o
+   and '- the audit ran 9 min over -> chart it at 19' in o and '**Helpers:** 3.' in o, o)
+c, o = run('next', '--session', 'nobody')
+ok('`next` for a session outside the mode says so', c == 0 and 'off' in o, o)
 
 shutil.rmtree(tmp, ignore_errors=True)
 shutil.rmtree(os.environ['BIGBOSS_STATE'], ignore_errors=True)

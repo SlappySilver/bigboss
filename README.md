@@ -4,7 +4,7 @@ Big Boss mode runs work as rounds of small teams. One team per group of related 
 sizes come from the critical path. One merge team brings everything in, and the main session does one final audit.
 
 A gate (a hook) stands between the main session and its helpers. With the mode on it refuses any helper launch that is
-not a piece of a chart you said go to, and it refuses the usual ways around the chart.
+not a piece of a chart you ticked Start for, and it refuses the usual ways around the chart.
 
 ## Critical path
 
@@ -36,13 +36,13 @@ It cannot see:
 - a script or a wildcard that hides a folder's name,
 - clicks on the screen,
 - which chart the agent actually showed you,
-- what the agent wrote in a helper's brief,
+- whether what the agent wrote in a helper's brief is right (it checks the shape and adds the rules itself),
 - whether the lessons it wrote down are true.
 
 It can also refuse an honest command now and then, because a word in it looked like a way around. When that happens
 the agent should tell you and word the command another way.
 
-So read the chart before you say go, and read the report at the end. The gate makes the method hard to skip by
+So read the chart before you tick Start, and read the report at the end. The gate makes the method hard to skip by
 accident. It does not make the agent trustworthy.
 
 ## Needs
@@ -62,47 +62,49 @@ claude plugin install bigboss@bigboss-local
 
 Start a new session and type `/bigboss`. If another command has that name, type `/bigboss:bigboss`.
 
-- `/bigboss` switches the mode on for that session. Only your own typed message does this.
-- `/bigboss off` switches it off. Only your own typed message does this too.
+- A message that starts with `/bigboss` switches the mode on for that session, whatever follows it.
+- A message that starts with `/bigboss off` switches it off, whatever follows it.
 
 Do not install it twice (as a plugin and by hand in `~/.claude/settings.json`): the gate would run twice on every call.
 
+## Every run looks the same
+
+The gate does not read your sentences. It knows the two commands above, and ticks in boxes. So your wording cannot break
+it, and it cannot change the steps:
+
+- With each message of yours the gate tells the agent which step comes now, from the state of the round.
+- The chart, every box and the report are printed by the gate and go out word for word.
+- Every helper's brief has the same four parts, and the gate adds the same rules and report shape to each.
+
 ## What a round looks like
 
-0. The first time, the agent shows how much memory your PC has and asks how much the helpers may use. You answer
-   with one number, like "16 GB", no more than what is free. No helper starts without it.
-1. The agent asks for all the tasks and reads each one back.
-2. It charts them: teams, helpers, estimated minutes.
-3. You say go. A go is short and plain: "go", "yes", "go ahead". "Go when ready" is not a go.
+1. The agent takes your tasks and reads each one back in one line.
+2. It shows the chart: teams, what each builds, helpers, minutes.
+3. A box comes up: start or change the chart, how much memory, how many helpers. Nothing starts before your tick.
 4. Scouts, then builders, then auditors, in that order. After each group the chart is redone from what was learned.
 5. One merge team brings all the work in at once and tests the whole.
-6. The main session audits, writes down what went wrong as lessons, and reports.
+6. The main session audits, writes down what went wrong as lessons, and sends the report.
 
 ## Commands
 
-What you type:
-
-| Command | What it does |
-|---|---|
-| `/bigboss` | Switches the mode on for this session. |
-| `/bigboss off` | Switches the mode off. |
-| `go`, `yes`, `go ahead` | Approves the chart you were just shown. |
-| `cancel <task>` | Takes one task out of the round. |
+You type `/bigboss` and `/bigboss off`. Everything else that is yours to decide (a cancel, a separate session, a
+scheduled job) is a Yes/No box.
 
 What the agent runs for you (`python gate.py <command>`):
 
 | Command | What it does |
 |---|---|
-| `ram --use <GB>` | Sets how much memory the helpers may use. Only your own number counts. |
-| `check plan.json --target <minutes>` | Charts a plan and checks it against the rules. |
-| `go plan.json --answer "<your words>"` | Records your go for that chart. |
+| `next` | Prints the step that comes now. |
+| `seven <team>` | Prints a starting plan to edit. |
+| `check plan.json --target <minutes>` | Checks the plan, prints the chart and the box. |
+| `go plan.json` | Reads your ticks and opens that chart. |
 | `round start --name <round>` | Locks the round. No new task goes in until it ends. |
 | `rechart plan.json --after <pieces> --why "..."` | Redoes the chart after a group reports. |
 | `add plan.json --why "..."` | Adds a helper when something unexpected comes up. |
-| `cancel <task>` | Cancels a task, only after you said so. |
+| `ask cancel <team>` / `cancel <team>` | Prints the box / cancels after your Yes. |
+| `ask on`, `off`, `session`, `schedule`, `agents` | Prints the box for that decision. |
 | `lesson --round <name> --wrong "..." --now "..."` | Writes down what went wrong and what changes. |
-| `round end` | Ends the round, once its lessons are written. |
-| `seven <task>` | Prints a starting plan to edit. |
+| `round end` | Ends the round, once its lessons are written, and prints the report. |
 | `python test_gate.py` | Proves the gate's rules in a temp folder. |
 
 ## Token use
@@ -113,7 +115,7 @@ the same helper, keep shared rules in one RULES.md per round, and print only the
 
 ## Tested on
 
-- Windows 11 with Python 3.12: 252 test cases pass (2026-12-18).
+- Windows 11 with Python 3.12: 268 test cases pass (2026-12-19).
 - Linux (WSL2) with Python 3.13: 253 test cases passed on the 2026-12-04 version; not re-run since.
 - Mac: never run. The memory read for Mac is untried.
 

@@ -1,7 +1,12 @@
 """Big Boss gate: makes the round hard to deviate from. The PreToolUse hook on the Agent tool runs this file with no
 arguments (JSON on stdin). The dispatcher runs the commands (every one takes --session <id>):
 
-    on / off                         put this session under the gate / take it out (the /bigboss command does this)
+    on / off                         say whether this session is under the gate. The switch itself is the user's message:
+                                     the hook turns the mode on at `/bigboss` and off at `/bigboss off`
+    next                             print the one step that comes now (the hook prints it at every user message too)
+    ask <on|off|session|schedule|agents|cancel <team>>
+                                     print the fixed Yes/No box for a decision that is the user's. The gate never reads
+                                     their sentences: a tick in this box, or one of the two commands, is the only word
     seven <task>                     print a starting plan (4 haiku, 2 sonnet, 1 opus, the dispatcher) to edit
     check plan.json --target <min>   judge the plan, print the chart and the box to put up. Nothing may launch yet.
     go plan.json                     the user ticked the after-chart box (Start, memory, helpers): its answers, which only
@@ -14,8 +19,8 @@ arguments (JSON on stdin). The dispatcher runs the commands (every one takes --s
     add plan.json --why "<what came up>"
                                      something unexpected: a worker is added mid-round. Refused unless the round's end
                                      moves EARLIER than the last accepted chart.
-    cancel <team or task>            the user (their latest message says cancel) cancels one task of the round (its team) or the whole plan (its task
-                                     name): its pieces can no longer start. Always allowed.
+    cancel <team or task>            after a Yes in the `ask cancel <team>` box: its pieces can no longer start (the plan's
+                                     task name cancels the whole plan)
     lesson --round <name> --wrong "<what went wrong>" --now "<what is done differently from now on>"
                                      one line into lessons.md (in the state folder). Every loss of a round becomes one.
 
@@ -25,13 +30,13 @@ field does not say how they were applied to this chart; `round end` is refused u
 was made (a PostToolUse hook on AskUserQuestion records the answers; a box sent with answers already filled in is
 refused, so only the user's ticks count).
 
-A plan: {"task", "ask": {"words", "reading"}, "counts": "<what the critical path showed for the team sizes>",
+A plan: {"task", "board": "<folder of the round's notes, with RULES.md>", "ask": {"words", "reading": {"<team>": "<what it builds>"}}, "counts": "<what the critical path showed for the team sizes>",
 "lesson_tags": [optional words: check prints only the lessons whose round name starts with one or whose text holds one],
 "lessons": "<how each earlier lesson that touches this round was applied>", "pieces": [{"id", "team", "model": haiku|sonnet|opus|main, "minutes": n or [best, likely, worst], "after": [ids]}]}.
 
 check refuses the plan (exit 1, plain reasons) unless
   - no round is working for the session (a new task waits for the next round);
-  - "ask" has the user's words and the dispatcher's one-sentence reading of them;
+  - "ask" has the user's words and one sentence per team of what will be built; "board" names the notes folder;
   - "counts" says what the critical path showed (team sizes come from the chart, before the teams are made);
   - every agent piece names its team and a model; "main" is the dispatcher, never launched;
   - every team has at least one haiku, one sonnet and one opus;
@@ -44,9 +49,9 @@ check refuses the plan (exit 1, plain reasons) unless
 hook: a session listed in sessions.txt may start an agent only when the launch names a piece (its id at the start of the
 Agent call's description, with that piece's model) of a plan that was checked AND confirmed with `go`, once. Other
 sessions are not touched. Exit 2 + a sentence on stderr blocks the call. The same hook also refuses, in such a session:
-a launch before the pieces it waits for; workflows, hand-offs and (unless the user asked for one) new sessions; a
-command-line Claude; a message to a helper when no round is working; and changes to the gate's own files. `off` and `go`
-need the user's own words (kept by the UserPromptSubmit hook). A broken gate is a closed gate: an error refuses.
+a launch before the pieces it waits for; workflows, hand-offs and (without a tick in its box) new sessions; a
+command-line Claude; a message to a helper when no round is working; and changes to the gate's own files. A fixed
+box goes up word for word, a brief has the four HEADS, and the gate adds the same HELPER text to every one. A broken gate is a closed gate: an error refuses.
 """
 import json
 import os
@@ -75,18 +80,16 @@ LEVEL = {'haiku': 0, 'sonnet': 1, 'opus': 2, 'main': 3}
 MAX_AGE = 6 * 3600   # a confirmed plan may be worked through for this long
 # k tokens one helper costs, by model (round 6 wave 5 ledger in rounds.md: 2204k/17 haiku, 2638k/14 sonnet, 2482k/10 opus)
 TOKENS_K = {'haiku': 130, 'sonnet': 190, 'opus': 250}
-OFF = re.compile(r'big\s*boss\s+off', re.I)
-NOT = re.compile(r"\b(no|not|don.?t|never|wait|stop|hold)\b", re.I)   # a message with one of these asks for nothing
 # the after-chart box: its three questions are found by these words; the answers come only from the app
 BOX_Q = {'start': r'\bstart\b', 'memory': r'\bmemory\b', 'helpers': r'\bhelpers?\b'}
-STATE_FILES = ('stamp.json', 'sessions.txt', 'round.json', 'prompts.json', 'box.json', 'lessons.md', 'messages.log', 'lock')
+STATE_FILES = ('stamp.json', 'sessions.txt', 'round.json', 'box.json', 'lessons.md', 'messages.log', 'lock')
 PATH_KEYS = ('file_path', 'notebook_path', 'path', 'source', 'destination', 'out_dir')   # where a tool names the file it writes
 SHELL_KEYS = ('command', 'input', 'code')                                         # where a tool carries a shell command
 # the one way a shell command may name the gate's folder: python <the full path of one of its scripts> ...
 # gate.py needs a command word after it: without one it reads a hook call from its input, and a piped line would be
 # taken for the user's own message. Only the flags -X utf8 and -B: -i would run piped code inside the gate.
 RUN_GATE = (r'python[\d.]*(\.exe)?["\']?[ \t]+(-x[ \t]+utf8[ \t]+|-b[ \t]+)*["\']?[^\s"\'<>|;&]*skills/bigboss/'
-            r'(gate\.py["\']?[ \t]+(on|off|seven|check|go|round|rechart|add|cancel|lesson)\b|(test_gate|critical_path)\.py)')
+            r'(gate\.py["\']?[ \t]+(on|off|next|ask|seven|check|go|round|rechart|add|cancel|lesson)\b|(test_gate|critical_path)\.py)')
 HOME_SETTINGS = r'(~|\$home|\$env:userprofile|%userprofile%|users/[^/\s"\']+)/(\.claude|claude~\d)/settings'
 SETTINGS = ('settings.json', 'settings.local.json')   # in ANY .claude folder: a project's own file can carry hook switches
 # shortcut: reads words, so `grep claude -r .` is refused too; narrow it when that costs real work
@@ -98,16 +101,46 @@ CLI = (r'(^|[\s/"\'&;|(=])claude(\.exe|\.cmd)["\']?(\s|$)'
 SCHEDULERS = ('CronCreate', 'RemoteTrigger', 'ScheduleWakeup')
 SCHED_SHELL = r'schtasks|register-scheduledtask|new-scheduledtask|crontab'
 LEAVES = r'mcp__.*__(start|run|spawn|launch|create)_\w*(agents?|autopilot)\w*$|mcp__ccd_session__move_to_cloud$'
-# what the user's latest message must say before such a tool runs: a verb with the noun, and no question mark
-ASK_SESSION = r'\b(start|open|new|launch|make|create|separate|another|own|split|side)(\s+\w+){0,3}\s+sessions?\b'
-ASK_SCHED = (r'^\s*/(loop|schedule)\b|\b(schedule|loop)\s+(it|this|that|a|an|the|every)\b'
-             r'|\bremind\s+me\s+(to|in|at|every|when|tomorrow|about)\b|\bwake\s+(me|yourself|up)\s+(in|at|every|when)\b'
-             r'|\b(set|make|create|add|start)(\s+\w+){0,3}\s+(cron|loop|reminder|schedule|scheduled|wake-?up|timer)\b')
-ASK_LEAVE = (r'\b(start|run|launch|spawn|use|send)(\s+\w+){0,3}\s+(agents?|autopilot)\b'
-             r'|\b(move|send|run|continue|put)(\s+\w+){0,3}\s+(to|in|into|on)\s+(the\s+)?cloud\b')
-# 6 the user asks for the mode: the command, its name alone, or a verb with it (a mention is not an ask)
-ASK_ON = (r'^\s*/?big\s*boss\s*$|^\s*/bigboss\b(?!\s+off)|\bbig\s*boss\s+(mode|on)\b'
-          r'|\b(use|start|run|go|turn\s+on|switch\s+on)(\s+\w+){0,2}\s+big\s*boss\b(?!\s+off)')
+# The two commands. The message STARTS with one; whatever follows it does not matter. Nothing else the user writes is read.
+CMD_ON = re.compile(r'\s*(/(bigboss:)?bigboss\b|big\s*boss(\s+mode)?(\s+on)?\s*[.!]*\s*$)', re.I)
+CMD_OFF = re.compile(r'\s*/?(bigboss:)?big\s*boss(\s+mode)?\s+off\b', re.I)
+# every other decision of the user's: one fixed Yes/No box each, ticked by them, recorded by the app, used once
+ASKS = {'on': ('Turn Big Boss mode on?', 'Every helper then runs only inside a chart you ticked.'),
+        'off': ('Turn Big Boss mode off?', 'The gate stops checking this session.'),
+        'session': ('Start a separate session outside the round?', 'One session, now.'),
+        'schedule': ('Set up a scheduled job?', 'One scheduled job, now.'),
+        'agents': ('Let a tool start its own helpers, or move this session to the cloud?', 'One such call, now.'),
+        'cancel': ('Cancel {} in this round?', 'Its helpers that have not started never start.')}
+YES_AGE = 3600   # a Yes is good for this long
+# what the dispatcher writes in every brief; the gate adds the rest, the same for every helper
+HEADS = ('WORDS:', 'OWNS:', 'FACTS:', 'DONE WHEN:')
+LEVEL_JOB = {
+    'haiku': 'You SCOUT. Read only, change nothing. Map every item of WORDS: file and line, and what is there now.',
+    'sonnet': 'You BUILD. Check the scouts\' notes on the board first (a claim, not a fact), then do every item of WORDS, one at a time, each with its check.',
+    'opus': 'You AUDIT. The builders\' "done" is a claim: prove each item of WORDS with a probe of your own, and fix what is wrong.'}
+HELPER = """
+---- The same for every helper of the round (added by the gate) ----
+PIECE: {id} | TEAM: {team} | MINUTES: {minutes}{ram}
+JOB: {job}
+NEXT MAN: {nxt}
+FIRST READ: {rules}
+NOTES FILE (yours alone): {notes}
+RULES
+1. WORDS is the whole spec. Nothing beyond it. Two readings: take the plain one and write the other in your notes.
+2. Within 2 minutes, first line of your notes: SIZE: <minutes> min; split: yes/no; parts: <a> | <b>; I keep: <part>
+3. Message "main" only to add or remove men: that SIZE line with split: yes, or a line starting ADD: or REMOVE:.
+4. Change only files in OWNS. No subagents. Keep line endings. Never remove a failing test to pass. Label guesses.
+5. Grep first, read only the line ranges you need, trim command output.
+6. Blocked: end your turn with the question as your report.
+REPORT (in your notes file, under 300 words, these lines in this order)
+START / END: <clock read each time>
+RESULT: <per item of WORDS: done, not done, why>
+EVIDENCE: <the command or probe and what it printed>
+FILES: <changed files>
+NOT VERIFIED: <list, or none>
+NEXT: <what the next man must do> = <minutes>; split: yes/no; parts: <a> | <b>
+Your final message is one line: POSTED: {notes}
+"""
 # programs the OTHER hooks start: a file of that name earlier on the search path would run outside the gate
 # shortcut: a fixed list of the usual ones; whoever has a hook that starts another program adds its name here
 HOOK_PROGS = 'claude-mem|node|bash|sh|zsh|bun|deno|npx|uvx?|jq'
@@ -196,21 +229,76 @@ def _sessions():
     raise OSError('the list of sessions in Big Boss mode could not be read')
 
 
-def _prompts(session):
-    """What the user wrote in this session, oldest first: [{'t': time, 'text': words}] (kept by the UserPromptSubmit hook)."""
-    v = _load('prompts.json').get(session)
-    if isinstance(v, (int, float)):   # the format before the words were kept
-        return [{'t': v, 'text': ''}]
-    return v if isinstance(v, list) else []
+def _ask_spec(kind, what=''):
+    q, yes = ASKS[kind]
+    return {'questions': [{'question': q.format(what), 'header': 'Big Boss', 'multiSelect': False, 'options': [
+        {'label': 'Yes', 'description': yes}, {'label': 'No', 'description': 'Nothing changes.'}]}]}
 
 
-def _asks(text, pattern, plain=False):
-    """The user's message asks for the thing: it names it and does not say no (a wrong refusal costs one retyped line)."""
-    return bool(re.search(pattern, text, re.I)) and not NOT.search(text) and not (plain and '?' in text)
+def _how(kind, what=''):
+    return (f"Put up this box with AskUserQuestion, word for word, and run this again after a Yes: "
+            + json.dumps(_ask_spec(kind, what), ensure_ascii=False))
 
 
-def _last(session):
-    return (_prompts(session) or [{}])[-1].get('text', '')
+def _yes(session, kind, what=''):
+    """The user's newest answer to this fixed box is an unused Yes. It is used up here (call it under the lock)."""
+    q, all_ = ASKS[kind][0].format(what), _load('box.json')
+    for b in reversed(all_.get(session, [])):
+        if q in b.get('answers', {}):
+            if b['answers'][q] != 'Yes' or q in b.get('used', []) or time.time() - b.get('t', 0) > YES_AGE:
+                return False
+            b.setdefault('used', []).append(q)
+            _dump('box.json', all_)
+            return True
+    return False
+
+
+def _same(a, b):
+    """Two lists of box questions show the user the same thing."""
+    def key(qs):
+        return [(q.get('question'), q.get('header'), bool(q.get('multiSelect')),
+                 [(o.get('label'), o.get('description')) for o in q.get('options') or []]) for q in qs or []]
+    return key(a) == key(b)
+
+
+def _box_bad(sid, questions):
+    """Why a box is not put up ('' = it may): a fixed box goes up word for word, so every round asks the same thing."""
+    for q in questions or []:
+        t = str(q.get('question') or '')
+        if t == 'Start this round?':
+            mine = [x for x in _load('stamp.json').get('plans', []) if x.get('session') == sid and x.get('box') and not x.get('go')]
+            if mine and not _same(questions, mine[-1]['box']['questions']):
+                return 'the after-chart box goes up word for word: ' + json.dumps(mine[-1]['box'], ensure_ascii=False)
+        for kind, (text, _) in ASKS.items():
+            m = re.fullmatch(re.escape(text).replace(re.escape('{}'), '(.+)'), t)
+            if m and not _same([q], _ask_spec(kind, *m.groups())['questions']):
+                return 'this box goes up word for word: ' + json.dumps(_ask_spec(kind, *m.groups()), ensure_ascii=False)
+    return ''
+
+
+def _next(sid):
+    """The one step that comes now, read from the round's state and never from the user's words."""
+    if sid not in _sessions():
+        return 'BIG BOSS is off for this session.'
+    r = _load('round.json')
+    mine = [x for x in _load('stamp.json').get('plans', []) if x.get('session') == sid]
+    x = mine[-1] if mine else {}
+    if sid in r.get('working', []):
+        gone = x.get('done', []) + x.get('cancelled', [])
+        ready = [i for i in x.get('left', {}) if all(a in gone for a in x.get('after', {}).get(i, []))]
+        step = (f"STEP 6, the round. Launch when what they wait for has posted: {', '.join(ready)}." if x.get('left')
+                else 'every piece is launched. After the last POSTED: STEP 7 final audit, STEP 8 lessons, STEP 9 report.')
+        return (f"BIG BOSS, round {r.get('names', {}).get(sid, '')}: {step} A message from the user is one of four, whatever "
+                'its wording: a question (answer in 1-2 lines); a new task (next-round list, say it waits); a correction to a '
+                'task of the round (to the helper that holds it); a cancel, stop or off (`ask cancel <team>` box). Not sure which: a box with those four.')
+    if x and time.time() - x.get('time', 0) < MAX_AGE:
+        if not x.get('go'):
+            return ('BIG BOSS: STEP 4, the box. The chart is shown and the after-chart box is up or comes next; after Start run `go`. '
+                    'If the user wants a change, whatever the wording: edit the plan, `check`, show the chart, box again.')
+        if x.get('left'):
+            return 'BIG BOSS: STEP 5, the start: `round start --name <round>`, then launch the first group.'
+    return ('BIG BOSS: no round is working. STEP 1, the tasks: their message holds the tasks or you ask for them. Then STEP 2 '
+            'read back, STEP 3 chart, STEP 4 box. Nothing launches before the box.')
 
 
 def _mem():
@@ -272,39 +360,35 @@ def _box_read(answers):
                 break
     if set(got) != set(BOX_Q):
         return False, None, None, 'the box must have the three questions: Start this round? / Memory the helpers may use? / Most helpers this round?'
-    if not re.fullmatch(r'\s*start\s*', got['start'], re.I):
+    if not re.fullmatch(r'\s*(start|go|yes|ok(ay)?)\s*[.!]*\s*', got['start'], re.I):
         return False, None, None, f"the user did not tick Start ({got['start']!r})"
     lim = {}
-    for k, unit in (('memory', r'\s*(?:gb|g|gigs?|gigabytes?)?'), ('helpers', r'')):
+    for k in ('memory', 'helpers'):   # a tick, or what they typed in the box: one number in it is the number
         a = got[k]
-        if re.fullmatch(r'\s*unlimited\s*', a, re.I):
+        n = re.findall(r'\d+(?:\.\d+)?', a)
+        if not n and re.search(r'unlimited|no limit|\b(any|all)\b', a, re.I):
             lim[k] = None
             continue
-        n = re.fullmatch(r'\s*(\d+' + (r'(?:\.\d+)?)' if k == 'memory' else ')') + unit + r'\s*', a, re.I)
-        if not n or float(n.group(1)) <= 0 or NOT.search(a):
-            return False, None, None, f'the {k} answer {a!r} is neither Unlimited nor a number'
-        lim[k] = float(n.group(1)) if k == 'memory' else int(float(n.group(1)))
+        if len(n) != 1 or float(n[0]) <= 0 or re.search(r"\b(not|no|don.?t)\b", a, re.I) or (k == 'helpers' and '.' in n[0]):
+            return False, None, None, f'the {k} answer {a!r} is neither Unlimited nor one number'
+        lim[k] = float(n[0]) if k == 'memory' else int(n[0])
     return True, lim['memory'], lim['helpers'], ''
 
 
-def switch(on, session):
-    if not on and not _asks(_last(session), OFF.pattern, True):
-        print("OFF REFUSED: only the user turns the mode off: their latest message must say '/bigboss off'. "
-              f"(By hand: they remove this session's line from {SESSIONS}.)")
-        return 1
-    if on and session not in _sessions() and not _asks(_last(session), ASK_ON, True):
-        print("ON REFUSED: the mode is switched on for a session only when the latest message of that session's user "
-              f"asks for Big Boss mode ('/bigboss'). (By hand: they add the session's id as a line to {SESSIONS}.)")
-        return 1
-    if not on or session not in _sessions():   # the off word is used up; words from before the mode came on do not count
-        seen = _load('prompts.json')
-        seen.pop(session, None)
-        _dump('prompts.json', seen)
-    s = [x for x in _sessions() if x != session] + ([session] if on else [])
-    with open(SESSIONS + '.tmp', 'w', encoding='utf8') as f:
-        f.write('\n'.join(s) + ('\n' if s else ''))
-    _swap(SESSIONS)
-    print(f"big boss mode {'ON' if on else 'OFF'} for session {session}" + ('\n' + _mem_line() if on else ''))
+def switch(on, session, by_user=False):
+    """by_user: the hook saw the user's own command. From the command line it needs a Yes in the fixed box."""
+    have = session in _sessions()
+    if have != on:
+        if not by_user and not _yes(session, 'on' if on else 'off'):
+            word = 'on' if on else 'off'
+            print(f"{word.upper()} REFUSED: the user switches the mode, with '/bigboss{'' if on else ' off'}' at the start of a message or a "
+                  f"tick. {_how(word)}")
+            return 1
+        s = [x for x in _sessions() if x != session] + ([session] if on else [])
+        with open(SESSIONS + '.tmp', 'w', encoding='utf8') as f:
+            f.write('\n'.join(s) + ('\n' if s else ''))
+        _swap(SESSIONS)
+    print(f"big boss mode {'ON' if on else 'OFF'} for session {session}" + ('\n' + _mem_line() + '\n' + _next(session) if on else ''))
     return 0
 
 
@@ -371,24 +455,38 @@ def round_cmd(what, session, nothing_lost='', name=''):
                   'a send-back, a false report, a fault of your own) becomes `gate.py lesson --round .. --wrong .. --now ..`; '
                   'a loss a script can catch also becomes a gate rule with a test. Truly no loss: --nothing-lost "<why>".')
             return 1
+        report = _report(session, names.get(session, ''), t0, _lessons()[les0.get(session, 0):], tag)
         started.pop(session, None)
         names.pop(session, None)
         les0.pop(session, None)
     _dump('round.json', {'working': w, 'started': started, 'names': names, 'lessons0': les0})
-    print(f"round {'WORKING: no new task until `round end`' if what == 'start' else 'ENDED: new tasks may be planned'}")
+    print('round WORKING: no new task until `round end`\n' + _next(session) if what == 'start' else 'round ENDED: new tasks may be planned\n' + report)
     return 0
+
+
+def _report(session, name, t0, fresh, tag):
+    """The round's report, the same shape every time: the measured parts filled in, the rest as <...>."""
+    x = next((x for x in reversed(_load('stamp.json').get('plans', [])) if x.get('session') == session and x.get('go')), {})
+    first = x.get('history', [{}])[0].get('from', x.get('predicted', 0))
+    real = f'{(time.time() - t0) / 60:.0f} min' if t0 else 'not measured'
+    wrong = [re.sub(r'^- \[.*?\] WRONG: (.*?) \| NOW: (.*)$', r'- \1 -> \2', l) for l in fresh if l.startswith(tag)] or ['- nothing']
+    rows = ''.join(f"| {t} | {'cancelled by you' if t in x.get('gone_teams', []) else '<done / not done: what>'} | <proof> |\n" for t in x.get('teams', []))
+    return ('SHOW THIS, word for word, every <...> filled in:\n'
+            f'## Round {name}: report\n| Team | Result | Proof |\n|---|---|---|\n{rows}'
+            f"\n**Time:** {real}, charted {first:.0f} min. **Helpers:** {len(x.get('done', []))}.\n"
+            '**Not proven:** <list, or none>\n**What went wrong, and what changes:**\n' + '\n'.join(wrong)
+            + '\n**Waiting for the next round:** <list, or none>')
 
 
 def cancel(task, session):
     """`task` is a team of the round (one task) or the plan's own task name (all of it)."""
-    if not task.strip() or not _asks(_last(session), 'cancel', True) or not re.search(r'(?<!\w)' + re.escape(task.lower()) + r'(?!\w)', _last(session).lower()):
-        print(f"CANCEL REFUSED: cancelling is the user's call: their latest message must say cancel and name '{task}' (and not no, not, "
-              f"don't, wait, stop or hold). Their latest message: {_last(session)[:80]!r}")
-        return 1
     st = _load('stamp.json')
     mine = [x for x in st.get('plans', []) if x.get('session') == session]
     if not any(task in [x.get('task')] + x.get('teams', []) for x in mine):
         print(f"CANCEL REFUSED: '{task}' is neither a team nor the task of a plan of this session")
+        return 1
+    if not _yes(session, 'cancel', task):
+        print(f"CANCEL REFUSED: cancelling is the user's call. {_how('cancel', task)}")
         return 1
     gone = []
     for x in st.get('plans', []):
@@ -490,7 +588,8 @@ def _shape(data):
         return out
     return {'after': {i: agents(p.get('after', [])) for i, p in by.items() if p['model'] != 'main'},
             'teams': sorted({str(p['team']).strip() for p in by.values() if p['model'] != 'main'}),
-            'teamof': {i: str(p['team']).strip() for i, p in by.items() if p['model'] != 'main'}}
+            'teamof': {i: str(p['team']).strip() for i, p in by.items() if p['model'] != 'main'},
+            'minutes': {i: p['minutes'] for i, p in by.items() if p['model'] != 'main'}}
 
 
 def _entry(st, plan_path, session):
@@ -510,6 +609,13 @@ def check(plan_path, target, session):
         bad.append('a round is working: no task is added to a working round. Write it on the next-round list in the '
                    "user's words, tell them, and plan it after `round end`. (A group reported? use `rechart`. "
                    'Something unexpected? use `add`.)')
+    if not str(data.get('board') or '').strip():
+        bad.append('"board" is empty: the folder of this round\'s notes (it holds RULES.md and one folder per team)')
+    if not bad:
+        said = data['ask']['reading']
+        lack = [t for t in _shape(data)['teams'] if not (isinstance(said, dict) and str(said.get(t) or '').strip())]
+        if lack:
+            bad.append(f'"ask"."reading" needs one sentence per team, {{"<team>": "<what it builds>"}}; missing: {", ".join(lack)}')
     ls = _lessons()
     if ls:
         # "lesson_tags": only lessons whose round name starts with, or whose text holds, one of the words are printed
@@ -551,14 +657,31 @@ def check(plan_path, target, session):
     plans.append({'time': time.time(), 'plan': os.path.abspath(plan_path), 'session': session, 'go': False, 'done': [],
                   'left': {p['id']: p['model'] for p in data['pieces'] if p['model'] != 'main'},
                   'predicted': r['total'], 'target': target, 'task': data.get('task'), **_shape(data)})
+    plans[-1]['board'] = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(plan_path)), str(data['board'])))
+    plans[-1]['box'] = _box_spec(len(plans[-1]['left']))
     _save_stamp({'plans': plans})
-    print(_mem_line())
-    print(_tokens(data['pieces']))
-    print(f"CHART READY ({r['total']:.1f} min). NOTHING MAY LAUNCH YET. Show the user every task, its team and the "
-          "estimated time, then put up this box with AskUserQuestion, exactly (no answers filled in):\n"
-          + json.dumps(_box_spec(len(plans[-1]['left'])), ensure_ascii=False)
+    print(f"CHART READY ({r['total']:.1f} min). NOTHING MAY LAUNCH YET.\nSHOW THIS, word for word:\n{_chart(data, r)}\n"
+          'THEN put up this box with AskUserQuestion, word for word (no answers filled in):\n'
+          + json.dumps(plans[-1]['box'], ensure_ascii=False)
           + f"\nWhen it comes back with Start ticked, run: python gate.py go \"{plan_path}\" --session {session}")
     return 0
+
+
+def _chart(data, r):
+    """The chart the user sees, the same shape every round."""
+    teams = {}
+    for p in data['pieces']:
+        if p['model'] != 'main':
+            teams.setdefault(str(p['team']).strip(), []).append(p)
+    out = [f"## Round chart: {data.get('task')}", '| Team | What it builds | Haiku | Sonnet | Opus | Ready at |', '|---|---|---|---|---|---|']
+    for t, ps in teams.items():
+        n = [sum(p['model'] == m for p in ps) for m in ('haiku', 'sonnet', 'opus')]
+        out.append(f"| {t} | {' '.join(str(data['ask']['reading'][t]).split()).replace('|', '/')} | {n[0]} | {n[1]} | {n[2]} | "
+                   f"{max(r['finish'][p['id']] for p in ps):.0f} min |")
+    return '\n'.join(out + ['', f"**Round:** {r['total']:.0f} min. **Helpers:** {sum(map(len, teams.values()))}, {r['peak']} at once at most. "
+                              f"**Slowest chain:** {' -> '.join(r['path'])}.",
+                              _tokens(data['pieces']), _mem_line(),
+                              f"**Lessons used:** {' '.join(str(data.get('lessons') or 'none on file').split())}"])
 
 
 def go(plan_path, session):
@@ -645,7 +768,7 @@ def rechart(plan_path, session, why, after, must_shorten):
     cp.report(data['pieces'], short=True)
     x['left'] = {p['id']: p['model'] for p in data['pieces'] if p['model'] != 'main'
                  and p['id'] not in x.get('done', []) + x.get('cancelled', [])}   # a cancel stays cancelled
-    x['after'], x['teamof'] = _shape(data)['after'], _shape(data)['teamof']
+    x.update({k: v for k, v in _shape(data).items() if k != 'teams'})
     x['time'] = time.time()   # a round that is still being re-charted is alive: its plan does not run out
     for a in after:   # measured, so a wrong "real time" in the edited plan shows
         t0, m = x.get('launched', {}).get(a), next((p.get('minutes') for p in data['pieces'] if p['id'] == a), None)
@@ -766,7 +889,6 @@ def _shell(cmd):
 def guard(data, sid):
     """A tool call of a session in the mode: 0 lets it through, 2 refuses it."""
     tool, ti = str(data.get('tool_name') or ''), data.get('tool_input') or {}
-    last = _last(sid)
     working = sid in _load('round.json').get('working', [])
     for k in ('message', 'prompt', 'remaining_plan'):
         if isinstance(ti.get(k), str) and _names(ti[k]):
@@ -777,20 +899,18 @@ def guard(data, sid):
             return launch(ti, sid)
     if tool == 'AskUserQuestion' and (ti.get('answers') or ti.get('annotations')):
         return _refuse('a question box goes up empty: only the user ticks its answers.')
+    if tool == 'AskUserQuestion' and _box_bad(sid, ti.get('questions')):
+        return _refuse(_box_bad(sid, ti.get('questions')))
     if tool in ('Workflow', 'mcp__ccd_session__hand_off_to_session'):
         return _refuse('in Big Boss mode work is done by the pieces of a charted plan, not by a workflow or a hand-off.')
-    if tool == 'mcp__ccd_session__start_session' and not _asks(last, ASK_SESSION, True):
-        return _refuse('a separate session is work outside the chart. It starts only when the user asks for a session '
-                       'in their latest message.')
-    if (tool in SCHEDULERS or tool.startswith('mcp__scheduled-tasks__')) and not _asks(last, ASK_SCHED, True):
-        return _refuse('a scheduled task is work outside the chart. It is made only when the user asks for one in their '
-                       'latest message.')
-    if any(isinstance(ti.get(k), str) and re.search(SCHED_SHELL, ti[k].lower()) for k in SHELL_KEYS) and not _asks(last, ASK_SCHED, True):
-        return _refuse('a scheduled job made in the shell is work outside the chart. It is made only when the user asks '
-                       'for one in their latest message.')
-    if re.match(LEAVES, tool) and not _asks(last, ASK_LEAVE, True):
-        return _refuse('this tool starts helpers of its own or moves the session out of the gate. It runs only when the '
-                       'user asks for it in their latest message.')
+    kind = ('session' if tool == 'mcp__ccd_session__start_session' else
+            'schedule' if tool in SCHEDULERS or tool.startswith('mcp__scheduled-tasks__') or any(
+                isinstance(ti.get(k), str) and re.search(SCHED_SHELL, ti[k].lower()) for k in SHELL_KEYS) else
+            'agents' if re.match(LEAVES, tool) else '')
+    if kind:
+        with _lock():
+            if not _yes(sid, kind):
+                return _refuse('this is work outside the chart, so it is the user\'s call. ' + _how(kind))
     if tool in ('SendMessage', 'mcp__ccd_session_mgmt__send_message'):
         to, msg = str(ti.get('to') or ti.get('session_id') or '').strip(), str(ti.get('message') or '')
         mine = [i.lower() for x in _load('stamp.json').get('plans', []) if x.get('session') == sid for i in x.get('done', [])]
@@ -849,6 +969,7 @@ def launch(ti, sid):
                 if not x.get('go'):
                     return _refuse(f"piece '{pid}' is charted but the user has not said go. Show them the chart "
                                    "(each task, its team, the estimated time), wait, then run `gate.py go`.")
+                m_want = m
                 if m != model:
                     return _refuse(f"the plan gives piece '{pid}' to {m}, this launch asks for {model or 'no model'}. "
                                    f"Launch it with model {m}.")
@@ -871,10 +992,28 @@ def launch(ti, sid):
                         return _refuse(f"memory: {base - m[1]:.1f} GB has gone since the round started and the user's limit "
                                        f"for the helpers is {use:g} GB ({m[1]:.1f} GB free now). Wait for a helper to "
                                        'finish, or re-chart with fewer men alive at once. Tell the user.')
+                extra = ''
+                if x.get('board'):   # a plan from before the fixed brief has none
+                    text = str(ti.get('prompt') or '')
+                    lack = [h for h in HEADS if not re.search(r'(?m)^' + re.escape(h) + r'[ \t]*\n?[ \t]*(?!(' + '|'.join(map(re.escape, HEADS)) + r'))\S', text)]
+                    if lack:
+                        return _refuse(f"the brief of '{pid}' lacks {', '.join(lack)} Every brief is these four lines, each with its text: "
+                                       + ' '.join(HEADS) + ' The gate adds the rest (piece, board, rules, report shape).')
+                    rules, team = os.path.join(x['board'], 'RULES.md'), x.get('teamof', {}).get(pid, '')
+                    if not os.path.isfile(rules):
+                        return _refuse(f"the round has no {rules}. Write the project's safety rules, forbidden files and build traps there once; every helper reads it.")
+                    after = [i for i, a in x.get('after', {}).items() if pid in a]
+                    mins = x.get('minutes', {}).get(pid, '')
+                    extra = HELPER.format(id=pid, team=team, minutes=mins if not isinstance(mins, list) else f'{mins[1]} (at most {mins[2]})',
+                                          ram=f" | MEMORY CAP FOR ALL HELPERS: {x['ram']:g} GB" if x.get('ram') else '', job=LEVEL_JOB[m_want],
+                                          nxt=', '.join(after) or 'the dispatcher', rules=rules, notes=os.path.join(x['board'], team, pid + '.md'))
                 del x['left'][pid]
                 x.setdefault('done', []).append(pid)
                 x.setdefault('launched', {})[pid] = time.time()
                 _save_stamp(st)
+                if extra:
+                    print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
+                                                             'updatedInput': {**ti, 'prompt': ti['prompt'].rstrip() + '\n' + extra}}}))
                 return 0
     left = ', '.join(f"{i} ({m})" for x in live if x.get('go') for i, m in x['left'].items()) or 'none'
     return _refuse("this launch is not a piece of a confirmed plan. Ask the user for the tasks, write plan.json, "
@@ -889,23 +1028,17 @@ def hook():
     except ValueError:
         return 0   # not a hook call the gate can read: nothing to judge
     sid = str(data.get('session_id') or '')
-    if data.get('hook_event_name') == 'UserPromptSubmit':   # silent, and never in the user's way
+    if data.get('hook_event_name') == 'UserPromptSubmit':   # never in the user's way; what it prints, the dispatcher reads
         try:
-            # a notice the app writes itself (a finished background job, an event) starts with a tag, and quotes text
-            # the dispatcher wrote: it is not the user's word
-            full = str(data.get('prompt') or '')
-            # outside the mode only a message that names Big Boss is kept (`on` asks for it); the next message drops it
-            keep = sid in _sessions() or bool(re.search(r'big\s*boss', full, re.I))
-            if not re.match(r'\s*<[a-z][\w-]*>', full, re.I) and (keep or sid in _load('prompts.json')):
-                with _lock():
-                    seen = _load('prompts.json')
-                    # a no or a question past the cut still counts: the kept text says so
-                    text = full[:500] + (' ... not' if NOT.search(full[500:]) or '?' in full[500:] else '')
-                    if keep:
-                        seen[sid] = (_prompts(sid) + [{'t': time.time(), 'text': text}])[-8:]
-                    else:
-                        seen.pop(sid, None)
-                    _dump('prompts.json', seen)
+            text = str(data.get('prompt') or '')   # a notice the app writes starts with a <tag>, so it is neither command
+            for on, cmd in ((False, CMD_OFF), (True, CMD_ON)):
+                if cmd.match(text):
+                    if on or sid in _sessions():
+                        with _lock():
+                            switch(on, sid, True)
+                    return 0
+            if sid in _sessions():
+                print(_next(sid))
         except Exception:   # noqa: BLE001
             pass
         return 0
@@ -913,7 +1046,7 @@ def hook():
         try:
             ti = data.get('tool_input') or {}
             ans = ti.get('answers') or (data.get('tool_response') or {}).get('answers')
-            if data.get('tool_name') == 'AskUserQuestion' and isinstance(ans, dict) and sid in _sessions():
+            if data.get('tool_name') == 'AskUserQuestion' and isinstance(ans, dict) and (sid in _sessions() or ASKS['on'][0] in ans):
                 with _lock():
                     b = _load('box.json')
                     b[sid] = (b.get(sid, []) + [{'t': time.time(), 'answers': {str(k): str(v) for k, v in ans.items()}}])[-8:]
@@ -955,9 +1088,19 @@ def cli(a):
     s = _opt(a, '--session')
     if a[:1] in (['on'], ['off']):
         return (switch(a[0] == 'on', s))
+    if a[:1] == ['next']:
+        print(_next(s))
+        return 0
+    if a[:1] == ['ask']:
+        kind, what = (a[1:2] or [''])[0], (a[2:3] or [''])[0]
+        if kind not in ASKS or (kind == 'cancel') != bool(what and not what.startswith('--')):
+            print('ASK REFUSED: ask ' + ' | '.join(k for k in ASKS if k != 'cancel') + ' | cancel <team>')
+            return 1
+        print(_how(kind, what if kind == 'cancel' else ''))
+        return 0
     if a[:1] == ['seven']:
         t = a[1] if len(a) > 1 else 'task'
-        print(json.dumps({'task': t, 'ask': {'words': '', 'reading': ''}, 'counts': '', 'lesson_tags': [], 'lessons': '', 'pieces': [
+        print(json.dumps({'task': t, 'board': '', 'ask': {'words': '', 'reading': {t: ''}}, 'counts': '', 'lesson_tags': [], 'lessons': '', 'pieces': [
             {'id': f'{t}-haiku-1', 'team': t, 'model': 'haiku', 'minutes': 2},
             {'id': f'{t}-haiku-2', 'team': t, 'model': 'haiku', 'minutes': 2},
             {'id': f'{t}-haiku-3', 'team': t, 'model': 'haiku', 'minutes': 2},
