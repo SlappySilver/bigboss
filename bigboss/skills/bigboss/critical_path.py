@@ -5,7 +5,7 @@
 plan.json: a list of pieces. Each: {"id": "check.sonnet-a", "model": "sonnet", "minutes": 5, "after": ["check.haiku-1"]}
 "minutes" may be one number or three guesses [best, likely, worst] (PERT: (best + 4*likely + worst) / 6).
 Prints the round's shortest possible time, the critical path (CPM), each piece's start, finish and slack (how long it
-could slip without delaying the round), the peak number of agents alive at once, a Gantt chart of the round, and the
+could slip without delaying the round), the peak number of agents alive at once, and the
 Amdahl's-law line: how much running side by side gains and the share of the work that caps it.
 """
 import json
@@ -44,20 +44,16 @@ def solve(pieces):
             'work': work, 'speedup': work / total, 'serial': total / work}
 
 
-def report(pieces):
+def report(pieces, short=False):
+    """short: the end time and the critical path only (a re-chart: the full table costs ~2k tokens each time)."""
     r = solve(pieces)
     print(f"shortest possible round: {r['total']:.1f} min; peak agents alive at once: {r['peak']}")
     print('critical path (only these shorten the round): ' + ' -> '.join(r['path']))
+    if short:
+        return r
     for p in sorted(pieces, key=lambda p: r['start'][p['id']]):
         i = p['id']
         print(f"  {i:28} {p.get('model', ''):7} start {r['start'][i]:5.1f}  end {r['finish'][i]:5.1f}  slack {r['slack'][i]:5.1f}")
-    # Gantt chart: one bar per piece on a shared timeline ('#' on the critical path, '=' off it)
-    w = 60 / r['total']
-    print('timeline, 0 to %.0f min:' % r['total'])
-    for p in sorted(pieces, key=lambda p: r['start'][p['id']]):
-        i = p['id']
-        a0, b0 = round(r['start'][i] * w), max(round(r['finish'][i] * w), round(r['start'][i] * w) + 1)
-        print(f"  {i:28} |{' ' * a0}{('#' if r['slack'][i] < 1e-9 else '=') * (b0 - a0)}{' ' * (60 - b0)}|")
     # Amdahl's law: the part that cannot run side by side (the critical path) caps the gain from more agents
     print(f"work in the round: {r['work']:.0f} agent-minutes; one agent alone would need that long; "
           f"speed-up from running side by side: {r['speedup']:.1f}x (the most this plan allows: the critical path is "

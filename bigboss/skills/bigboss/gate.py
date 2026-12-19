@@ -2,11 +2,11 @@
 arguments (JSON on stdin). The dispatcher runs the commands (every one takes --session <id>):
 
     on / off                         put this session under the gate / take it out (the /bigboss command does this)
-    ram [--use <GB>]                 show the PC's memory / set how much the helpers may use (the user's own number). No
-                                     piece launches without it, or once that much has gone since the round started.
     seven <task>                     print a starting plan (4 haiku, 2 sonnet, 1 opus, the dispatcher) to edit
-    check plan.json --target <min>   judge the plan and print the chart. Nothing may launch yet.
-    go plan.json --answer "<reply>"  the user saw the chart and said go: their reply, quoted. Now pieces may launch.
+    check plan.json --target <min>   judge the plan, print the chart and the box to put up. Nothing may launch yet.
+    go plan.json                     the user ticked the after-chart box (Start, memory, helpers): its answers, which only
+                                     the app can write (PostToolUse on AskUserQuestion), set the round's limits. Now
+                                     pieces may launch.
     round start --name <r> / round end  lock the round (no new plan until `round end`) / open it again
     rechart plan.json --after <ids> --why "<what was learned>"
                                      a group reported: the edited plan (real times, the next group's new size) replaces
@@ -21,10 +21,12 @@ arguments (JSON on stdin). The dispatcher runs the commands (every one takes --s
 
 Lessons are carried forward by the gate, not by memory: `check` prints every lesson and refuses a plan whose "lessons"
 field does not say how they were applied to this chart; `round end` is refused until this round's lessons are written
-(or --nothing-lost "<why>"); `go` is refused until the user has written a message AFTER the chart was made (a second
-hook, on UserPromptSubmit, records when they write).
+(or --nothing-lost "<why>"); `go` is refused until the user has answered the after-chart box put up AFTER the chart
+was made (a PostToolUse hook on AskUserQuestion records the answers; a box sent with answers already filled in is
+refused, so only the user's ticks count).
 
 A plan: {"task", "ask": {"words", "reading"}, "counts": "<what the critical path showed for the team sizes>",
+"lesson_tags": [optional words: check prints only the lessons whose round name starts with one or whose text holds one],
 "lessons": "<how each earlier lesson that touches this round was applied>", "pieces": [{"id", "team", "model": haiku|sonnet|opus|main, "minutes": n or [best, likely, worst], "after": [ids]}]}.
 
 check refuses the plan (exit 1, plain reasons) unless
@@ -71,21 +73,20 @@ SESSIONS = os.path.join(STATE, 'sessions.txt')
 LESSONS = os.path.join(STATE, 'lessons.md')
 LEVEL = {'haiku': 0, 'sonnet': 1, 'opus': 2, 'main': 3}
 MAX_AGE = 6 * 3600   # a confirmed plan may be worked through for this long
-GO = re.compile(r'\b(go|yes|start|approved?|proceed)\b', re.I)
+# k tokens one helper costs, by model (round 6 wave 5 ledger in rounds.md: 2204k/17 haiku, 2638k/14 sonnet, 2482k/10 opus)
+TOKENS_K = {'haiku': 130, 'sonnet': 190, 'opus': 250}
 OFF = re.compile(r'big\s*boss\s+off', re.I)
-# a go is made of these words only: any other word makes it a change, a condition or a later ("go when ready").
-# Only for go: an off may say "until it's perfect".
-GO_WORDS = set("go yes yep yeah ok okay ahead start approved approve proceed do it for sure please now lets let's "
-               "good fine great looks sounds".split())
 NOT = re.compile(r"\b(no|not|don.?t|never|wait|stop|hold)\b", re.I)   # a message with one of these asks for nothing
-STATE_FILES = ('stamp.json', 'sessions.txt', 'round.json', 'prompts.json', 'lessons.md', 'messages.log', 'lock')
+# the after-chart box: its three questions are found by these words; the answers come only from the app
+BOX_Q = {'start': r'\bstart\b', 'memory': r'\bmemory\b', 'helpers': r'\bhelpers?\b'}
+STATE_FILES = ('stamp.json', 'sessions.txt', 'round.json', 'prompts.json', 'box.json', 'lessons.md', 'messages.log', 'lock')
 PATH_KEYS = ('file_path', 'notebook_path', 'path', 'source', 'destination', 'out_dir')   # where a tool names the file it writes
 SHELL_KEYS = ('command', 'input', 'code')                                         # where a tool carries a shell command
 # the one way a shell command may name the gate's folder: python <the full path of one of its scripts> ...
 # gate.py needs a command word after it: without one it reads a hook call from its input, and a piped line would be
 # taken for the user's own message. Only the flags -X utf8 and -B: -i would run piped code inside the gate.
 RUN_GATE = (r'python[\d.]*(\.exe)?["\']?[ \t]+(-x[ \t]+utf8[ \t]+|-b[ \t]+)*["\']?[^\s"\'<>|;&]*skills/bigboss/'
-            r'(gate\.py["\']?[ \t]+(on|off|ram|seven|check|go|round|rechart|add|cancel|lesson)\b|(test_gate|critical_path)\.py)')
+            r'(gate\.py["\']?[ \t]+(on|off|seven|check|go|round|rechart|add|cancel|lesson)\b|(test_gate|critical_path)\.py)')
 HOME_SETTINGS = r'(~|\$home|\$env:userprofile|%userprofile%|users/[^/\s"\']+)/(\.claude|claude~\d)/settings'
 SETTINGS = ('settings.json', 'settings.local.json')   # in ANY .claude folder: a project's own file can carry hook switches
 # shortcut: reads words, so `grep claude -r .` is refused too; narrow it when that costs real work
@@ -203,10 +204,6 @@ def _prompts(session):
     return v if isinstance(v, list) else []
 
 
-def _norm(s):
-    return ' '.join(str(s).lower().split())
-
-
 def _asks(text, pattern, plain=False):
     """The user's message asks for the thing: it names it and does not say no (a wrong refusal costs one retyped line)."""
     return bool(re.search(pattern, text, re.I)) and not NOT.search(text) and not (plain and '?' in text)
@@ -245,34 +242,49 @@ def _mem():
 
 
 def _mem_line():
-    m, use = _mem(), _load('ram.json').get('use')
-    return ((f'MEMORY: the PC has {m[0]:.0f} GB, {m[1]:.1f} GB free now. ' if m else 'MEMORY: cannot be read on this system, so the limit is not enforced. ')
-            + (f'The helpers may use {use:g} GB (the user\'s limit).' if use else
-               'NO LIMIT SET: ask the user how much memory the helpers may use, then run `gate.py ram --use <GB>`. No piece launches before that.'))
-
-
-def ram(use, session):
-    """The user's memory limit for the helpers, in GB. Only their own number sets it."""
-    if not use:
-        print(_mem_line())
-        return 0
-    try:
-        n = float(use)
-    except ValueError:
-        n = 0
-    said = [float(x) for x in re.findall(r'(?<![\d.])(\d+(?:\.\d+)?)\s*(?:gb|g|gigs?|gigabytes?)\b', _last(session), re.I)]
     m = _mem()
-    if n <= 0 or set(said) != {n} or not _asks(_last(session), r'\d', True):
-        print(f"RAM REFUSED: the limit is the user's number: their latest message must name it in GB (e.g. '16 GB'), name "
-              'no other amount in GB, and not be a question or a no. Ask them how much memory the helpers may use.')
-        return 1
-    if m and n > m[1]:   # a limit above what is free could never be reached: the PC would run dry first
-        print(f'RAM REFUSED: {n:g} GB is more than is free now ({m[1]:.1f} GB of {m[0]:.0f}). Tell the user both numbers '
-              'and ask again.')
-        return 1
-    _dump('ram.json', {**_load('ram.json'), 'use': n})
-    print(_mem_line())
-    return 0
+    return f'MEMORY: the PC has {m[0]:.0f} GB, {m[1]:.1f} GB free now.' if m else 'MEMORY: cannot be read on this system, so a limit is not enforced.'
+
+
+def _box_spec(helpers):
+    """The after-chart box: the AskUserQuestion call the dispatcher puts up, word for word."""
+    m = _mem()
+    half = f'{max(1, int(m[1] // 2))} GB' if m else '16 GB'
+    return {'questions': [
+        {'question': 'Start this round?', 'header': 'Start', 'multiSelect': False, 'options': [
+            {'label': 'Start', 'description': 'Begin the round with the limits below.'},
+            {'label': 'Change the chart', 'description': 'Nothing starts; say what to change.'}]},
+        {'question': 'Memory the helpers may use?', 'header': 'Memory', 'multiSelect': False, 'options': [
+            {'label': 'Unlimited', 'description': 'No memory limit for this round.'},
+            {'label': half, 'description': 'About half of what is free now.' if m else 'A fixed limit.'}]},
+        {'question': 'Most helpers this round?', 'header': 'Helpers', 'multiSelect': False, 'options': [
+            {'label': 'Unlimited', 'description': 'Re-charts may add helpers freely.'},
+            {'label': str(helpers), 'description': 'Exactly the helpers on this chart.'}]}]}
+
+
+def _box_read(answers):
+    """The ticks of one box: (start, memory GB or None, helpers or None, why refused or '')."""
+    got = {}
+    for q, a in (answers or {}).items():
+        for k, pat in BOX_Q.items():   # one key per question: the memory question names the helpers too
+            if re.search(pat, str(q), re.I):
+                got.setdefault(k, str(a))
+                break
+    if set(got) != set(BOX_Q):
+        return False, None, None, 'the box must have the three questions: Start this round? / Memory the helpers may use? / Most helpers this round?'
+    if not re.fullmatch(r'\s*start\s*', got['start'], re.I):
+        return False, None, None, f"the user did not tick Start ({got['start']!r})"
+    lim = {}
+    for k, unit in (('memory', r'\s*(?:gb|g|gigs?|gigabytes?)?'), ('helpers', r'')):
+        a = got[k]
+        if re.fullmatch(r'\s*unlimited\s*', a, re.I):
+            lim[k] = None
+            continue
+        n = re.fullmatch(r'\s*(\d+' + (r'(?:\.\d+)?)' if k == 'memory' else ')') + unit + r'\s*', a, re.I)
+        if not n or float(n.group(1)) <= 0 or NOT.search(a):
+            return False, None, None, f'the {k} answer {a!r} is neither Unlimited nor a number'
+        lim[k] = float(n.group(1)) if k == 'memory' else int(float(n.group(1)))
+    return True, lim['memory'], lim['helpers'], ''
 
 
 def switch(on, session):
@@ -308,7 +320,8 @@ def lesson(rnd, wrong, now):
         print('LESSON REFUSED: needs --round <name> --wrong "<what went wrong>" --now "<what is done differently>"')
         return 1
     one = lambda s: ' '.join(s.split())
-    open(LESSONS, 'a', encoding='utf8').write(f"- [{one(rnd)}] WRONG: {one(wrong)} | NOW: {one(now)}\n")
+    with open(LESSONS, 'a', encoding='utf8') as f:
+        f.write(f"- [{one(rnd)}] WRONG: {one(wrong)} | NOW: {one(now)}\n")
     print(f'lesson {len(_lessons())} written: every later chart must answer to it')
     return 0
 
@@ -324,8 +337,10 @@ def round_cmd(what, session, nothing_lost='', name=''):
         if session in r.get('working', []):
             print(f"ROUND START REFUSED: round '{names.get(session, '')}' is working. End it first (`round end`).")
             return 1
-        if not any(x.get('session') == session and x.get('go') for x in _load('stamp.json').get('plans', [])):
-            print('ROUND START REFUSED: this session has no plan the user said go to (check, show the chart, go).')
+        if not any(x.get('session') == session and x.get('go') and time.time() - x.get('time', 0) < MAX_AGE
+                   for x in _load('stamp.json').get('plans', [])):
+            print('ROUND START REFUSED: this session has no live plan the user said go to (check, show the chart, go; '
+                  f'a go older than {MAX_AGE // 3600} h has run out).')
             return 1
         les0[session] = len(_lessons())
         w.append(session)
@@ -333,10 +348,14 @@ def round_cmd(what, session, nothing_lost='', name=''):
         names[session] = name.strip()
         rm = _load('ram.json')   # the round's memory use is counted from here
         rm.setdefault('base', {}).pop(session, None)
-        if _mem():
-            rm['base'][session] = _mem()[1]
+        m = _mem()
+        if m:
+            rm['base'][session] = m[1]
         _dump('ram.json', rm)
     else:
+        if session not in r.get('working', []):
+            print('no round was working for this session: nothing to end')
+            return 0
         t0 = started.get(session)   # absent for a round started before this rule: let it end
         left = [i for x in _load('stamp.json').get('plans', []) if x.get('session') == session and x.get('go')
                 for i in x.get('left', {})]
@@ -367,6 +386,10 @@ def cancel(task, session):
               f"don't, wait, stop or hold). Their latest message: {_last(session)[:80]!r}")
         return 1
     st = _load('stamp.json')
+    mine = [x for x in st.get('plans', []) if x.get('session') == session]
+    if not any(task in [x.get('task')] + x.get('teams', []) for x in mine):
+        print(f"CANCEL REFUSED: '{task}' is neither a team nor the task of a plan of this session")
+        return 1
     gone = []
     for x in st.get('plans', []):
         if x.get('session') != session:
@@ -409,11 +432,13 @@ def judge(data):
             for p in pieces for x in p.get('after', []) if x not in by]
     if lost:
         return bad + lost
-    def before(i, seen=()):   # every piece that i waits for, directly or through others
-        out = set()
-        for a in by[i].get('after', []):
-            if a not in seen:
-                out |= {a} | before(a, seen + (i,))
+    def before(i):   # every piece that i waits for, directly or through others (each visited once: no blow-up)
+        out, todo = set(), list(by[i].get('after', []))
+        while todo:
+            a = todo.pop()
+            if a not in out:
+                out.add(a)
+                todo += by[a].get('after', [])
         return out
 
     teams = {}
@@ -449,10 +474,23 @@ def judge(data):
 
 def _shape(data):
     """What the hook needs from a plan: which agent pieces each piece waits for, and the teams."""
-    main = {p['id'] for p in data['pieces'] if p['model'] == 'main'}
-    return {'after': {p['id']: [a for a in p.get('after', []) if a not in main] for p in data['pieces'] if p['id'] not in main},
-            'teams': sorted({p['team'] for p in data['pieces'] if p['model'] != 'main'}),
-            'teamof': {p['id']: p['team'] for p in data['pieces'] if p['model'] != 'main'}}
+    by = {p['id']: p for p in data['pieces']}
+
+    def agents(ids):   # a wait for a dispatcher step is a wait for the helpers that step waits for
+        out, todo, seen = [], list(ids), set()
+        while todo:
+            a = todo.pop(0)
+            if a in seen:
+                continue
+            seen.add(a)
+            if by[a]['model'] == 'main':
+                todo += by[a].get('after', [])
+            else:
+                out.append(a)
+        return out
+    return {'after': {i: agents(p.get('after', [])) for i, p in by.items() if p['model'] != 'main'},
+            'teams': sorted({str(p['team']).strip() for p in by.values() if p['model'] != 'main'}),
+            'teamof': {i: str(p['team']).strip() for i, p in by.items() if p['model'] != 'main'}}
 
 
 def _entry(st, plan_path, session):
@@ -474,7 +512,20 @@ def check(plan_path, target, session):
                    'Something unexpected? use `add`.)')
     ls = _lessons()
     if ls:
-        print(f'LESSONS FROM EARLIER ROUNDS ({len(ls)}): apply each one that touches this round.\n' + '\n'.join(ls) + '\n')
+        # "lesson_tags": only lessons whose round name starts with, or whose text holds, one of the words are printed
+        # (350 lessons cost the dispatcher about 5k tokens a check); no tags: all of them, as before
+        tg = data.get('lesson_tags') or []
+        tags = [t.strip().lower() for t in ([tg] if isinstance(tg, str) else tg) if isinstance(t, str) and t.strip()]
+        hit = lambda l: any(l[3:].lower().startswith(t) or re.search(r'\b' + re.escape(t) + r'\b', l.lower()) for t in tags)
+        shown = [l for l in ls if hit(l)] if tags else ls
+        if not tags and len(ls) > 40:   # the saving must not hang on the dispatcher remembering a field
+            bad.append(f'{len(ls)} lessons are on file and printing them all costs about 5k tokens: set "lesson_tags" '
+                       '(this project\'s round prefixes, e.g. ["pt", "pp"]; plain words like "merge" pull in other projects\' lessons) and check again')
+            shown = []
+        print(f'LESSONS FROM EARLIER ROUNDS ({len(shown)} of {len(ls)}'
+              + (f"; tags {', '.join(tags)}: {len(ls) - len(shown)} other lessons not shown" if tags else '')
+              + '; the rule of each, the story is in lessons.md): apply each one that touches this round.\n'
+              + '\n'.join(re.sub(r'\] WRONG: .*? \| NOW: ', '] NOW: ', l) for l in shown) + '\n')
         if not str(data.get('lessons') or '').strip():
             bad.append('"lessons" is empty: say in the plan how each lesson above that touches this round was applied '
                        '(times taken from real rounds, traps written into briefs), and show that line with the chart')
@@ -502,40 +553,43 @@ def check(plan_path, target, session):
                   'predicted': r['total'], 'target': target, 'task': data.get('task'), **_shape(data)})
     _save_stamp({'plans': plans})
     print(_mem_line())
+    print(_tokens(data['pieces']))
     print(f"CHART READY ({r['total']:.1f} min). NOTHING MAY LAUNCH YET. Show the user every task, its team and the "
-          f"estimated time; when they answer, run: python gate.py go \"{plan_path}\" --session {session} --answer \"<their reply>\"")
+          "estimated time, then put up this box with AskUserQuestion, exactly (no answers filled in):\n"
+          + json.dumps(_box_spec(len(plans[-1]['left'])), ensure_ascii=False)
+          + f"\nWhen it comes back with Start ticked, run: python gate.py go \"{plan_path}\" --session {session}")
     return 0
 
 
-def go(plan_path, session, answer):
+def go(plan_path, session):
     st = _load('stamp.json')
     x = _entry(st, plan_path, session)
     if not x:
         print('GO REFUSED: this plan was not checked for this session (run `check` first)')
         return 1
-    if not answer.strip():
-        print('GO REFUSED: --answer needs the user\'s reply to THIS chart, quoted. Show the chart and wait for them.')
+    used = {y.get('go_msg') for y in st.get('plans', []) if y.get('session') == session}   # a box counts for one chart
+    # the newest box that IS the after-chart box: another question asked meanwhile does not count
+    boxes = [b for b in _load('box.json').get(session, []) if b.get('t', 0) > x['time'] and b.get('t') not in used
+             and 'three questions' not in _box_read(b.get('answers'))[3]]
+    if not boxes:
+        print('GO REFUSED: the user has not answered the after-chart box since this chart was made. Put up the box that '
+              '`check` printed (AskUserQuestion, no answers filled in), end your turn if needed, and wait for their ticks.')
         return 1
-    since = [m for m in _prompts(session) if m.get('t', 0) > x['time']]
-    if not since:
-        print('GO REFUSED: the user has written nothing since this chart was made. "Go ahead" said BEFORE the chart is not '
-              'a go. Show the chart and the cost (helpers, minutes), end your turn, and wait for their reply.')
+    start, ram, helpers, why = _box_read(boxes[-1].get('answers'))
+    if not start:
+        print(f'GO REFUSED: {why}. Nothing starts: ask what to change, re-chart, and put up the box again.')
         return 1
-    used = {y.get('go_msg') for y in st.get('plans', []) if y.get('session') == session}   # a go counts for one chart
-    hit = next((m for m in since if m.get('t') not in used and _asks(m.get('text', ''), GO.pattern, True) and len(m.get('text', '').split()) <= 8 and set(re.findall(r"[\w']+", m.get('text', '').lower())) <= GO_WORDS
-                and _norm(answer) in _norm(m.get('text', ''))), None)
-    if not hit:
-        print('GO REFUSED: --answer must be the user\'s own words from a message written after this chart, and that '
-              'message must not have been used for another chart, must be a short plain go (at most 8 words, no question mark, nothing but go-words: go, yes, go ahead, start, approved, proceed) and not no, not, don\'t, wait, stop or hold: ask for '
-              'a plain go. What they wrote since the chart: '
-              + ' | '.join(repr(m.get('text', '')[:80]) for m in since))
+    n = len(x['left'])
+    if helpers is not None and helpers < n:
+        print(f'GO REFUSED: the user allowed {helpers} helpers and this chart has {n}. Re-chart to fit, then the box again.')
         return 1
-    x['go'], x['answer'], x['time'], x['go_msg'] = True, answer, time.time(), hit['t']
-    x['approved'] = len(x['left'])
-    x['opus'] = sum(1 for m in x['left'].values() if m == 'opus')
+    x['go'], x['time'], x['go_msg'] = True, time.time(), boxes[-1]['t']
+    x['ram'], x['helpers'] = ram, helpers
     _save_stamp(st)
-    print(f"GO: {len(x['left'])} agent(s) may start: " + ', '.join(f"{i} ({m})" for i, m in x['left'].items())
-          + '. First lock the round (no piece starts before it): python gate.py round start --name <round> --session ' + session)
+    print(f"GO: {n} agent(s) may start: " + ', '.join(f"{i} ({m})" for i, m in x['left'].items())
+          + f". Memory: {'unlimited' if ram is None else f'{ram:g} GB'}; helpers this round: "
+          + f"{'unlimited' if helpers is None else helpers}. First lock the round (no piece starts before it): "
+          + 'python gate.py round start --name <round> --session ' + session)
     return 0
 
 
@@ -566,14 +620,10 @@ def rechart(plan_path, session, why, after, must_shorten):
         if lost:
             bad.append(f"team(s) {', '.join(lost)} of the plan the user said go to are missing: a task leaves a round "
                        'only when the user cancels it')
-    n = sum(1 for p in data.get('pieces', []) if isinstance(p, dict) and p.get('model') != 'main')
-    if n > max(18, x.get('approved', n)):
-        bad.append(f"{n} helpers: the user said go to {x['approved']}, and a re-chart grows a round to 18 at most. "
-                   'More needs a new chart and their go')
-    op = sum(1 for p in data.get('pieces', []) if isinstance(p, dict) and p.get('model') == 'opus')
-    if op > x.get('opus', op) + 2:
-        bad.append(f"{op} Opus helpers: the user said go to {x['opus']}, and a re-chart adds two Opus at most (the cap "
-                   'on helpers counts heads, not cost). More needs a new chart and their go')
+    n = sum(1 for p in data.get('pieces', []) if isinstance(p, dict) and p.get('model') != 'main'
+            and p.get('id') not in x.get('cancelled', []))   # a cancelled piece never runs
+    if x.get('helpers') is not None and n > x['helpers']:
+        bad.append(f"{n} helpers: the user's box allows {x['helpers']} this round. More needs a new chart and their box")
     gone = [d for d in x.get('done', []) if d not in {p.get('id') for p in data.get('pieces', [])}]
     if gone:
         bad.append(f"launched pieces are missing from the edited plan: {', '.join(gone)} (keep them, with their real minutes)")
@@ -592,8 +642,9 @@ def rechart(plan_path, session, why, after, must_shorten):
     if bad:
         print(f'{name} REFUSED:\n  ' + '\n  '.join(bad))
         return 1
-    cp.report(data['pieces'])
-    x['left'] = {p['id']: p['model'] for p in data['pieces'] if p['model'] != 'main' and p['id'] not in x.get('done', [])}
+    cp.report(data['pieces'], short=True)
+    x['left'] = {p['id']: p['model'] for p in data['pieces'] if p['model'] != 'main'
+                 and p['id'] not in x.get('done', []) + x.get('cancelled', [])}   # a cancel stays cancelled
     x['after'], x['teamof'] = _shape(data)['after'], _shape(data)['teamof']
     x['time'] = time.time()   # a round that is still being re-charted is alive: its plan does not run out
     for a in after:   # measured, so a wrong "real time" in the edited plan shows
@@ -603,9 +654,16 @@ def rechart(plan_path, session, why, after, must_shorten):
     x.setdefault('history', []).append({'time': time.time(), 'kind': name, 'why': why, 'from': x['predicted'], 'to': total})
     x['predicted'] = total
     _save_stamp(st)
+    print(_tokens(data['pieces'], x.get('cancelled', [])))
     print(f"{name} ACCEPTED: the round now ends at {total:.1f} min. Tell the user in one line. Still to launch: "
           + (', '.join(f"{i} ({m})" for i, m in x['left'].items()) or 'none'))
     return 0
+
+
+def _tokens(pieces, cancelled=()):
+    ps = [p for p in pieces if p.get('model') in TOKENS_K and p.get('id') not in cancelled]
+    return (f'TOKENS: about {sum(TOKENS_K[p["model"]] for p in ps) / 1000:.1f}M for the helpers '
+            f'(estimate: {len(ps)} helpers x the measured average per model)')
 
 
 def _refuse(msg):
@@ -676,7 +734,7 @@ def _shell(cmd):
         return 'a command-line Claude is a helper outside the chart.'
     if _names(c):
         return ("this command names the gate's own files (its state, its folder or the settings). The only shell use of "
-                "them is running a gate script: python <full path of gate.py> .... Read them with the Read tool; they "
+                "them is running a gate script: python <full path of gate.py> .... Read or search them with the Read or Grep tool; they "
                 "are changed only with the mode off ('/bigboss off' from the user).")
     if re.search(r'claude_config_dir|managed-settings|disableallhooks|\.mcp\.json', c):
         return "this command names a file or setting the app takes its hooks or add-on servers from. That is the user's to change."
@@ -717,6 +775,8 @@ def guard(data, sid):
     if tool in ('Agent', 'Task'):   # Task is the same tool's older name
         with _lock():
             return launch(ti, sid)
+    if tool == 'AskUserQuestion' and (ti.get('answers') or ti.get('annotations')):
+        return _refuse('a question box goes up empty: only the user ticks its answers.')
     if tool in ('Workflow', 'mcp__ccd_session__hand_off_to_session'):
         return _refuse('in Big Boss mode work is done by the pieces of a charted plan, not by a workflow or a hand-off.')
     if tool == 'mcp__ccd_session__start_session' and not _asks(last, ASK_SESSION, True):
@@ -780,6 +840,8 @@ def launch(ti, sid):
     if str(ti.get('subagent_type') or '').lower() == 'fork':
         return _refuse('a fork runs on your own model and ignores the model of the piece. Launch the piece as a fresh agent.')
     st = _load('stamp.json') or {'plans': []}
+    working = sid in _load('round.json').get('working', [])
+    # a plan not re-charted for MAX_AGE stops even in a working round (on purpose: a re-chart brings it back)
     live = [x for x in st.get('plans', []) if x.get('session') == sid and time.time() - x['time'] < MAX_AGE]
     for x in sorted(live, key=lambda x: not x.get('go')):
         for pid, m in list(x['left'].items()):
@@ -790,26 +852,24 @@ def launch(ti, sid):
                 if m != model:
                     return _refuse(f"the plan gives piece '{pid}' to {m}, this launch asks for {model or 'no model'}. "
                                    f"Launch it with model {m}.")
-                if sid not in _load('round.json').get('working', []):
+                if not working:
                     return _refuse("the round is not locked. Run `gate.py round start --name <round>` first: no piece "
                                    "starts outside a round.")
                 early = [a for a in x.get('after', {}).get(pid, []) if a not in x.get('done', []) + x.get('cancelled', [])]
                 if early:
                     return _refuse(f"piece '{pid}' waits for {', '.join(early)}, which never started. The order is "
                                    "haiku -> sonnet -> opus: launch those first.")
-                rm, m = _load('ram.json'), _mem()
-                if not rm.get('use'):
-                    return _refuse('no memory limit is set. ' + _mem_line())
-                if m:
+                rm, m, use = _load('ram.json'), _mem(), x.get('ram')
+                if m and use is not None:
                     # shortcut: counts everything on the PC that took memory since the round started, not only the
                     # helpers; upgrade when a per-helper figure has been measured
                     if sid not in rm.setdefault('base', {}):   # a round started before this rule
                         rm['base'][sid] = m[1]
                         _dump('ram.json', rm)
                     base = rm['base'][sid]
-                    if base - m[1] >= rm['use']:
+                    if base - m[1] >= use:
                         return _refuse(f"memory: {base - m[1]:.1f} GB has gone since the round started and the user's limit "
-                                       f"for the helpers is {rm['use']:g} GB ({m[1]:.1f} GB free now). Wait for a helper to "
+                                       f"for the helpers is {use:g} GB ({m[1]:.1f} GB free now). Wait for a helper to "
                                        'finish, or re-chart with fewer men alive at once. Tell the user.')
                 del x['left'][pid]
                 x.setdefault('done', []).append(pid)
@@ -849,6 +909,18 @@ def hook():
         except Exception:   # noqa: BLE001
             pass
         return 0
+    if data.get('hook_event_name') == 'PostToolUse':   # the app hands over the user's ticks; only it writes them
+        try:
+            ti = data.get('tool_input') or {}
+            ans = ti.get('answers') or (data.get('tool_response') or {}).get('answers')
+            if data.get('tool_name') == 'AskUserQuestion' and isinstance(ans, dict) and sid in _sessions():
+                with _lock():
+                    b = _load('box.json')
+                    b[sid] = (b.get(sid, []) + [{'t': time.time(), 'answers': {str(k): str(v) for k, v in ans.items()}}])[-8:]
+                    _dump('box.json', b)
+        except Exception:   # noqa: BLE001
+            pass
+        return 0
     try:
         if sid not in _sessions():
             return 0
@@ -883,11 +955,9 @@ def cli(a):
     s = _opt(a, '--session')
     if a[:1] in (['on'], ['off']):
         return (switch(a[0] == 'on', s))
-    if a[:1] == ['ram']:
-        return ram(_opt(a, '--use'), s)
     if a[:1] == ['seven']:
         t = a[1] if len(a) > 1 else 'task'
-        print(json.dumps({'task': t, 'ask': {'words': '', 'reading': ''}, 'counts': '', 'pieces': [
+        print(json.dumps({'task': t, 'ask': {'words': '', 'reading': ''}, 'counts': '', 'lesson_tags': [], 'lessons': '', 'pieces': [
             {'id': f'{t}-haiku-1', 'team': t, 'model': 'haiku', 'minutes': 2},
             {'id': f'{t}-haiku-2', 'team': t, 'model': 'haiku', 'minutes': 2},
             {'id': f'{t}-haiku-3', 'team': t, 'model': 'haiku', 'minutes': 2},
@@ -904,9 +974,15 @@ def cli(a):
     if a[:1] == ['cancel'] and len(a) > 1:
         return (cancel(a[1], s))
     if a[:1] == ['check'] and len(a) > 1:
-        return (check(a[1], float(_opt(a, '--target', '60')), s))
+        try:
+            target = float(_opt(a, '--target', '60'))
+            assert target > 0
+        except (ValueError, AssertionError):
+            print('CHECK REFUSED: --target needs a number of minutes')
+            return 1
+        return (check(a[1], target, s))
     if a[:1] == ['go'] and len(a) > 1:
-        return (go(a[1], s, _opt(a, '--answer')))
+        return (go(a[1], s))
     if a[:1] in (['rechart'], ['add']) and len(a) > 1:
         return (rechart(a[1], s, _opt(a, '--why'), _many(a, '--after'), a[0] == 'add'))
     print(__doc__)

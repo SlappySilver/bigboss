@@ -1,6 +1,6 @@
 # Big Boss (Claude Code plugin)
 
-Big Boss mode runs work as rounds of small teams. One team per task: Haiku scouts, Sonnet builds, Opus audits. Team
+Big Boss mode runs work as rounds of small teams. One team per group of related tasks: Haiku scouts, Sonnet builds, Opus audits. Team
 sizes come from the critical path. One merge team brings everything in, and the main session does one final audit.
 
 A gate (a hook) stands between the main session and its helpers. With the mode on it refuses any helper launch that is
@@ -105,10 +105,16 @@ What the agent runs for you (`python gate.py <command>`):
 | `seven <task>` | Prints a starting plan to edit. |
 | `python test_gate.py` | Proves the gate's rules in a temp folder. |
 
+## Token use
+
+Every helper costs 110-260k tokens before it works, so rounds group related tasks into one team, send follow-ups to
+the same helper, keep shared rules in one RULES.md per round, and print only the lessons that match the plan's
+`lesson_tags` (rules only). `check` prints the round's token estimate.
+
 ## Tested on
 
-- Windows 11 with Python 3.12: 255 test cases pass.
-- Linux (WSL2) with Python 3.13: 253 test cases pass. Two cases are about Windows spellings of a path and are skipped.
+- Windows 11 with Python 3.12: 252 test cases pass (2026-12-18).
+- Linux (WSL2) with Python 3.13: 253 test cases passed on the 2026-12-04 version; not re-run since.
 - Mac: never run. The memory read for Mac is untried.
 
 The plugin install itself (the two `claude plugin` commands) has not been tried on a clean machine.

@@ -13,6 +13,8 @@ for f in ('gate.py', 'critical_path.py'):
     shutil.copy(os.path.join(HERE, f), tmp)
 GATE, S, fails = os.path.join(tmp, 'gate.py'), 'sess-1', []
 os.environ['BIGBOSS_STATE'] = tempfile.mkdtemp(prefix='bb-test-state-')   # never the real state, and not inside the gate's folder
+import atexit   # a crashed run cleans up too
+atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in (tmp, os.environ['BIGBOSS_STATE'])])
 
 
 WIN = os.name == 'nt'   # some cases are about Windows spellings of a path: they are skipped elsewhere
@@ -35,6 +37,13 @@ def on(session=S):
     """The user asks for the mode in that session, then it is switched on."""
     said('/bigboss', session)
     return run('on', '--session', session)
+
+
+def box(session=S, start='Start', memory='Unlimited', helpers='Unlimited', **extra):
+    """The app hands over the user's ticks of the after-chart box (PostToolUse on AskUserQuestion)."""
+    ans = {'Start this round?': start, 'Memory the helpers may use?': memory, 'Most helpers this round?': helpers}
+    return run(stdin=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': session, 'tool_name': 'AskUserQuestion',
+                                 'tool_input': {'questions': [], 'answers': {**ans, **extra}}, 'tool_response': {}}))
 
 
 def call(tool, session=S, **ti):
@@ -78,34 +87,16 @@ def mem(free, total=64):
     json.dump({'total': total, 'free': free}, open(os.path.join(os.environ['BIGBOSS_STATE'], 'mem-test.json'), 'w'))
 
 
-c, o = run('ram', '--session', S)
-ok('the real memory of this machine is read', 'cannot be read' not in o and 'the PC has' in o and ' 0 GB,' not in o, o)
 home = tempfile.mkdtemp(prefix='bb-test-home-')   # a stand-in home folder: the default state folder, never the real one
 os.makedirs(os.path.join(home, '.claude', 'bigboss-state'))
 json.dump({'total': 99999, 'free': 99999}, open(os.path.join(home, '.claude', 'bigboss-state', 'mem-test.json'), 'w'))
 env = {k: v for k, v in os.environ.items() if k != 'BIGBOSS_STATE'}
-r = subprocess.run([sys.executable, GATE, 'ram'], env={**env, 'USERPROFILE': home, 'HOME': home}, capture_output=True, text=True)
-ok('a fake-memory file planted in the default state folder is not believed', 'MEMORY' in r.stdout and '99999' not in r.stdout, r.stdout + r.stderr)
+r = subprocess.run([sys.executable, GATE, 'on', '--session', 'probe-mem'], env={**env, 'USERPROFILE': home, 'HOME': home}, capture_output=True, text=True)
+ok('a fake-memory file planted in the default state folder is not believed', '99999' not in r.stdout, r.stdout + r.stderr)
 shutil.rmtree(home, ignore_errors=True)
 mem(40)
 c, o = on(S)
-ok('switching on shows the memory and says to ask for a limit', '64 GB' in o and '40.0 GB free' in o and 'NO LIMIT SET' in o, o)
-c, o = run('ram', '--use', '8', '--session', S)
-ok('a memory limit the user did not name: refused', c == 1 and 'RAM REFUSED' in o, o)
-for text in ('can you use 8 gb?', "don't use 8 gb", 'use 18 gb', 'use 8 of them', 'I have 40 GB free, use 8 GB'):
-    said(text)
-    for n in ('8', '40'):
-        c, o = run('ram', '--use', n, '--session', S)
-        ok(f'not the user\'s limit of {n} GB: {text}', c == 1, o)
-said('use 41 gb')
-c, o = run('ram', '--use', '41', '--session', S)
-ok('a limit above what is free now: refused', c == 1 and 'more than is free now' in o, o)
-said('use 40 gb')
-c, o = run('ram', '--use', '40', '--session', S)
-ok('a limit of exactly what is free: taken', c == 0, o)
-said('you can use 8 GB')
-c, o = run('ram', '--use', '8', '--session', S)
-ok('the user\'s own number sets the limit', c == 0 and 'may use 8 GB' in o, o)
+ok('switching on shows the memory and asks for no limit', '64 GB' in o and '40.0 GB free' in o and 'LIMIT' not in o, o)
 c, o = launch('t-haiku: scout', 'haiku')
 ok('no plan: a launch is blocked', c == 2, o)
 c, o = launch('anything', 'haiku', session='other')
@@ -133,21 +124,38 @@ ok('over the target time: refused', c == 1 and 'over the target' in o, o)
 P = plan(good())
 c, o = run('check', P, '--session', S)
 ok('a good plan is charted', c == 0 and 'NOTHING MAY LAUNCH YET' in o, o)
+ok('the chart prints its token estimate (haiku 130k + sonnet 190k + opus 250k)', 'TOKENS: about 0.6M' in o, o)
 c, o = launch('t-haiku: scout', 'haiku')
 ok('charted but no go from the user: a launch is blocked', c == 2 and 'has not said go' in o, o)
-c, o = run('go', P, '--session', S, '--answer', '')
-ok('go without the user\'s reply: refused', c == 1, o)
-said('whats taking so long')
-c, o = run('go', P, '--session', S, '--answer', 'whats taking so long')
-ok('go on a message that does not say go: refused', c == 1 and 'short plain go' in o, o)
-said("don't start yet, change team 2 first")
-c, o = run('go', P, '--session', S, '--answer', 'start')
-ok('go on a message that says do not start: refused', c == 1 and 'plain go' in o, o)
+c, o = run('check', P, '--session', S)
+ok('the chart prints the box to put up', 'Start this round?' in o and 'Most helpers this round?' in o and '"3"' in o, o)
 said('go for it')
-c, o = run('go', P, '--session', S, '--answer', 'yes do it')
-ok('go with words the user never wrote: refused', c == 1 and 'own words' in o, o)
-c, o = run('go', P, '--session', S, '--answer', 'go for it')
-ok('go with the reply: accepted', c == 0, o)
+c, o = run('go', P, '--session', S)
+ok('typed words are not a go: the box is', c == 1 and 'after-chart box' in o, o)
+c, o = call('AskUserQuestion', questions=[], answers={'Start this round?': 'Start'})
+ok('a box sent with answers already filled in: refused', c == 2 and 'goes up empty' in o, o)
+c, o = call('AskUserQuestion', questions=[])
+ok('an empty box goes up', c == 0, o)
+for what, kw in (('Change the chart', {'start': 'Change the chart'}), ('a no typed as Start', {'start': "don't start"}),
+                 ('a memory that is not a number', {'memory': 'lots'}), ('two helpers for a chart of three', {'helpers': '2'}),
+                 ('a box missing a question', {'helpers': 'Unlimited', 'Most helpers this round?': None})):
+    if None in kw.values():   # the helpers question left out
+        run(stdin=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': S, 'tool_name': 'AskUserQuestion',
+                              'tool_input': {'answers': {'Start this round?': 'Start', 'Memory the helpers may use?': 'Unlimited'}}}))
+    else:
+        box(**kw)
+    c, o = run('go', P, '--session', S)
+    ok(f'{what}: not a go', c == 1 and 'GO REFUSED' in o, o)
+run(stdin=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': 'other', 'tool_name': 'AskUserQuestion',
+                      'tool_input': {'answers': {'Start this round?': 'Start', 'Memory the helpers may use?': 'Unlimited', 'Most helpers this round?': 'Unlimited'}}}))
+c, o = run('go', P, '--session', S)
+ok("another session's box is not this session's go", c == 1, o)
+box(memory='8 GB', helpers='7.5')
+c, o = run('go', P, '--session', S)
+ok('a helper limit that is not a whole number: not a go', c == 1, o)
+box(memory='8 GB')
+c, o = run('go', P, '--session', S)
+ok('a ticked box with Start: the go, with its limits', c == 0 and '8 GB' in o and 'helpers this round: unlimited' in o, o)
 c, o = launch('t-haiku: scout', 'haiku')
 ok('a launch before the round is locked: blocked', c == 2 and 'not locked' in o, o)
 lock('r1')
@@ -220,21 +228,41 @@ ok('round end with nothing lost and a reason: accepted', c == 0, o)
 
 P = plan(good())
 c, o = run('check', P, '--session', S)
-ok('lessons exist, the plan does not answer them: refused, lessons shown', c == 1 and 'started before the yes' in o, o)
+ok('lessons exist, the plan does not answer them: refused, their rules shown, not their stories', c == 1 and 'wait for the reply' in o and 'started before the yes' not in o, o)
 P = plan(good(), lessons='chart shown first; go only on the reply')
 c, o = run('check', P, '--session', S)
 ok('the plan answers the lessons: charted', c == 0, o)
+P = plan(good(), lessons='x', lesson_tags=['other-'])
+c, o = run('check', P, '--session', S)
+ok('lesson_tags: only matching lessons printed, the rest counted', c == 0 and 'an x' not in o and 'wait for the reply' not in o
+   and 'other lessons not shown' in o and '[other-round]' in o and 'an x' not in o, o)
+P = plan(good(), lessons='x', lesson_tags=['yes'])
+c, o = run('check', P, '--session', S)
+ok('lesson_tags: a word in the lesson text matches too', c == 0 and 'wait for the reply' in o and '[other-round]' not in o, o)
+P = plan(good(), lessons='x', lesson_tags='ye')
+c, o = run('check', P, '--session', S)
+ok('lesson_tags: part of a word does not match, and one string is one tag', c == 0 and 'wait for the reply' not in o and '0 of' in o, o)
+import time as _t
+lay, prev = [{'id': 'h', 'team': 't', 'model': 'haiku', 'minutes': 1}], ['h']
+for k in range(22):   # 22 layers of 2 pieces: walked path by path this took 13.5 s
+    m = 'sonnet' if k < 21 else 'opus'
+    lay += [{'id': f's{k}{s}', 'team': 't', 'model': m, 'minutes': 1, 'after': prev} for s in 'ab']
+    prev = [f's{k}a', f's{k}b']
+t0 = _t.time()
+c, o = run('check', plan(lay + [{'id': 'd', 'model': 'main', 'minutes': 1, 'after': prev}], lessons='x'), '--session', S, '--target', '99')
+ok('a deep plan is judged quickly', 'Traceback' not in o and _t.time() - t0 < 5, f'{_t.time() - t0:.1f}s ' + o)
+P = plan(good(), lessons='x')   # the tests below work on the small plan again
 
 
 c, o = said()
 ok('the user-message hook is silent', c == 0 and not o, o)
 c, o = run('check', P, '--session', S)
-c, o = run('go', P, '--session', S, '--answer', 'go ahead, im going to bed')
-ok('go on words said before the chart: refused', c == 1 and 'nothing since this chart' in o, o)
+c, o = run('go', P, '--session', S)
+ok('a box ticked before the chart: refused', c == 1 and 'after-chart box' in o, o)
 c, o = launch('t-haiku: scout', 'haiku')
 ok('and nothing launches on it', c == 2, o)
-said('yes')
-c, o = run('go', P, '--session', S, '--answer', 'yes')
+box()
+c, o = run('go', P, '--session', S)
 ok('go after the user replied to the chart: accepted', c == 0, o)
 
 # --- second audit: findings 1 to 13 ---
@@ -278,10 +306,10 @@ px = [dict(q, id=q['id'].replace('t-', 'x-'), after=[a.replace('t-', 'x-') for a
            **({'team': 'x'} if 'team' in q else {})) for q in good()]
 json.dump({'task': 'x', 'ask': {'words': 'w', 'reading': 'r'}, 'counts': 'c', 'lessons': 'x', 'pieces': px}, open(PX, 'w'))
 run('check', PX, '--session', S, '--target', '200')
-said('go')
-c, o = run('go', P2, '--session', S, '--answer', 'go')
-c2, o2 = run('go', PX, '--session', S, '--answer', 'go')
-ok('one go from the user counts for one chart, not for a second one', c == 0 and c2 == 1, o + o2)
+box()
+c, o = run('go', P2, '--session', S)
+c2, o2 = run('go', PX, '--session', S)
+ok('one ticked box counts for one chart, not for a second one', c == 0 and c2 == 1, o + o2)
 lock('r4')
 said("don't cancel u")
 c, o = run('cancel', 'u', '--session', S)
@@ -302,14 +330,18 @@ no_u = [dict(q, after=[a for a in q.get('after', []) if not a.startswith('u-')])
 plan(no_u, lessons='x')
 c, o = run('rechart', P2, '--session', S, '--after', 't-haiku', '--why', 'x')
 ok('a re-chart may leave out a task the user cancelled', c == 0, o)
+plan(both, lessons='x')   # the cancelled task is still written in the plan
+c, o = run('rechart', P2, '--session', S, '--after', 't-sonnet', '--why', 'x')
+c2, o2 = launch('u-haiku: scout', 'haiku')
+ok('a re-chart that still lists a cancelled task does not bring it back', c == 0 and c2 == 2 and 'u-haiku' not in o.split('Still to launch:')[-1], o + o2)
 c, o = run('round', 'start', '--session', S, '--name', 'r1')
 ok('a working round is not started again under another name', c == 1 and 'ROUND START REFUSED' in o, o)
 
 unlock()
 P6 = plan(both, lessons='x')
 run('check', P6, '--session', S, '--target', '200')
-said('go')
-run('go', P6, '--session', S, '--answer', 'go')
+box()
+run('go', P6, '--session', S)
 lock('r6')
 launch('t-haiku: scout', 'haiku')
 plan(no_u, lessons='x')
@@ -320,8 +352,8 @@ unlock()
 run('lesson', '--round', 'r7', '--wrong', 'an old loss', '--now', 'an old fix')
 P7 = plan(good(), lessons='x')
 run('check', P7, '--session', S)
-said('go')
-run('go', P7, '--session', S, '--answer', 'go')
+box()
+run('go', P7, '--session', S)
 lock('r7')
 for q in good()[:3]:
     launch(q['id'], q['model'])
@@ -342,16 +374,16 @@ c, o = run('check', OLD, '--session', S)
 ok('an older chart with the same piece names is charted and left without a go', c == 0, o)
 P3 = plan(wide, lessons='x')
 run('check', P3, '--session', S)
-said('yes')
-run('go', P3, '--session', S, '--answer', 'yes')
+box()
+run('go', P3, '--session', S)
 lock('r5')
 ts = [threading.Thread(target=launch, args=(f't-haiku-{k}: scout', 'haiku')) for k in range(6)]
 [t.start() for t in ts]
 [t.join() for t in ts]
 done = [x for x in json.load(open(os.path.join(ST, 'stamp.json')))['plans'] if x['plan'] == os.path.abspath(P3)][0]['done']
-lock = os.path.join(ST, 'lock')
-open(lock, 'w').close()
-os.utime(lock, (1, 1))
+lockf = os.path.join(ST, 'lock')
+open(lockf, 'w').close()
+os.utime(lockf, (1, 1))
 c, o = launch('t-sonnet: build', 'sonnet')
 ok('a lock file left by a killed process does not block the next launch', c == 0, o)
 c, o = run('check', plan([dict(q, minutes=0) for q in good()], lessons='x'), '--session', S)
@@ -377,16 +409,16 @@ for cmd in ('cp /tmp/x ~/.claude/skills/bigboss/gate.py', 'echo x > C:/Users/x/.
     c, o = call('Bash', command=cmd)
     ok('refused in the shell: ' + cmd[:44], c == 2, o)
 for cmd in ('"C:/Py/python.exe" -X utf8 C:/Users/x/.claude/skills/bigboss/gate.py check plan.json --why "a -> b" 2>&1 | tail -3',
-            'cat D:/work/.vscode/settings.json', 'ls C:/Users/x/.claude/projects', 'git log --author=claude'):
+            'cat C:/proj/.vscode/settings.json', 'ls C:/Users/x/.claude/projects', 'git log --author=claude'):
     c, o = call('Bash', command=cmd)
     ok('allowed in the shell: ' + cmd[:44], c == 0, o)
 for cmd in ('"C:/Users/x/.local/bin/claude.exe" -p "build the floor fix"', 'Start-Process claude -ArgumentList "-p","build it"',
             'npx @anthropic-ai/claude-code -p "build it"', 'cmd /c claude', '& "C:/x/claude" "build it"',
-            'cat D:/work/.claude/settings.local.json', 'cd .claude; echo {} > settings.local.json',
+            'cat C:/proj/.claude/settings.local.json', 'cd .claude; echo {} > settings.local.json',
             'Set-Content D:\\proj\\.claude\\settings.json "{}"'):
     c, o = call('Bash', command=cmd)
     ok('refused in the shell: ' + cmd[:44], c == 2, o)
-for f, want in (('D:/work/.claude/settings.local.json', 2), ('D:/proj/.claude/settings.json', 2), ('D:/proj/settings.json', 0)):
+for f, want in (('C:/proj/.claude/settings.local.json', 2), ('D:/proj/.claude/settings.json', 2), ('D:/proj/settings.json', 0)):
     c, o = call('Write', file_path=f, content='{}')
     ok(("a project's settings file: refused " if want else 'a settings file outside a .claude folder: allowed ') + f, c == want, o)
 c, o = call('mcp__terminal__run_in_terminal', command='echo {} > x.json', cwd='D:/proj/.claude')
@@ -441,7 +473,7 @@ ok('150 guarded calls while another process rewrites the session list: none slip
 unlock()
 c, o = call('SendMessage', to='a42ffe4279815cf3d', message='one more job for you')
 ok('a message to a helper when no round is working: refused', c == 2, o)
-c, o = call('SendMessage', to='lead', message='report')
+c, o = call('SendMessage', to='Sarge', message='report')
 ok('a message to another session: allowed', c == 0, o)
 c, o = call('Workflow', script='x')
 ok('a workflow: refused', c == 2, o)
@@ -497,7 +529,7 @@ for cmd in ('cp -r C:/scratch/fake/. ~/.claude/', 'rm ~/.claude/big*/sess*', 'gi
             'Rename-Item $env:USERPROFILE\\.claude\\skills skills2'):
     c, o = call('Bash', command=cmd)
     ok('a shell command on the .claude folder itself: refused ' + cmd[:34], c == 2 and '.claude folder itself' in o, o)
-for cmd in ('ls ~/.claude/projects/D--work/memory', 'cat ~/.claude-mem/RULES-AND-TOOLS.md', 'ls "C:/Users/x/.claude/projects"'):
+for cmd in ('ls ~/.claude/projects/C--proj/memory', 'cat ~/.claude-mem/RULES-AND-TOOLS.md', 'ls "C:/Users/x/.claude/projects"'):
     c, o = call('Bash', command=cmd)
     ok('a shell command in the projects or plugins folder, or beside .claude: allowed ' + cmd[:30], c == 0, o)
 for cmd in ('start claude://code/new?q=build', 'python -c "import claude_agent_sdk"'):
@@ -526,8 +558,8 @@ json.dump(d8, open(p9, 'w'))
 on('s8')
 on('s9')
 run('check', p8, '--target', '60', '--session', 's8')
-said('go', 's8')
-run('go', p8, '--session', 's8', '--answer', 'go')
+box('s8')
+run('go', p8, '--session', 's8')
 run('round', 'start', '--name', 'r8', '--session', 's8')
 codes = [launch(i + ' x', m, 's8')[0] for i, m in (('u-h', 'haiku'), ('u-s', 'sonnet'), ('u-o', 'opus'))]
 run('check', p9, '--target', '60', '--session', 's9')
@@ -545,29 +577,23 @@ dw = {'task': 'w', 'ask': {'words': 'w', 'reading': 'r'}, 'counts': 'c', 'lesson
 pw = os.path.join(tmp, 'pw.json')
 json.dump(dw, open(pw, 'w'))
 on('w1')
-for what, text, ans in (('a question', 'can we go over team w again?', 'go'),
-                        ('a long yes with a change in it', 'yes I see it, first make team w two builders and then one more thing', 'yes'),
-                        ('a no past the first 500 letters', 'go ' + 'x' * 520 + " don't", 'go')):
-    run('check', pw, '--target', '60', '--session', 'w1')
-    said(text, 'w1')
-    c, o = run('go', pw, '--session', 'w1', '--answer', ans)
-    ok(f'{what} is not a go', c == 1 and 'GO REFUSED' in o, o)
 said('should I type /bigboss off?', 'w1')
 c, o = run('off', '--session', 'w1')
 said('should we cancel w?', 'w1')
 c2, o2 = run('cancel', 'w', '--session', 'w1')
 ok('a question is not an off and not a cancel', c == 1 and c2 == 1, o + o2)
-said('yes go', 'w1')
-c, o = run('go', pw, '--session', 'w1', '--answer', 'yes go')
+run('check', pw, '--target', '60', '--session', 'w1')
+box('w1')
+c, o = run('go', pw, '--session', 'w1')
 run('round', 'start', '--name', 'rw', '--session', 'w1')
 c2, o2 = launch('w-h x', 'haiku', 'w1')
-ok('a short plain go still counts', c == 0 and c2 == 0, o + o2)
-for n, want in ((20, 1), (10, 0)):
+ok('a ticked box still counts in another session', c == 0 and c2 == 0, o + o2)
+for n, want in ((10, 0), (20, 0)):
     more = [{'id': f'w-h{i}', 'team': 'w', 'model': 'haiku', 'minutes': 1} for i in range(n)]
     d = dict(dw, pieces=[dw['pieces'][0], *more, dict(dw['pieces'][1], after=['w-h'] + [m['id'] for m in more]), *dw['pieces'][2:]])
     json.dump(d, open(pw, 'w'))
     c, o = run('rechart', pw, '--session', 'w1', '--after', 'w-h', '--why', 'more scouts')
-    ok(f'a re-chart from 3 helpers to {n + 3}: ' + ('refused (18 at most)' if want else 'accepted'), c == want and ('18 at most' in o) == bool(want), o)
+    ok(f'the box said Unlimited helpers: a re-chart from 3 to {n + 3} is accepted', c == want, o)
 code = "import sys, runpy; sys.modules['msvcrt'] = None; sys.modules['fcntl'] = None; sys.argv = [%r]; runpy.run_path(%r, run_name='__main__')" % (GATE, GATE)
 r = subprocess.run([sys.executable, '-I', '-S', '-c', code], capture_output=True, text=True,
                    input=json.dumps({'tool_name': 'Agent', 'session_id': 'w1', 'tool_input': {'description': 'x', 'model': 'haiku'}}))
@@ -616,11 +642,6 @@ c, o = run('off', '--session', 'n1')
 ok("a notice the app writes (a finished background job) is not the user's word", c == 1, o)
 pn = os.path.join(tmp, 'pn.json')
 json.dump(dw, open(pn, 'w'))
-for text, ans in (('start over', 'start'), ('go back to two teams', 'go'), ('yes but later', 'yes'), ('ok go after lunch', 'go')):
-    run('check', pn, '--target', '60', '--session', 'n1')
-    said(text, 'n1')
-    c, o = run('go', pn, '--session', 'n1', '--answer', ans)
-    ok(f'"{text}" is not a go', c == 1 and 'GO REFUSED' in o, o)
 home = os.path.expanduser('~')
 for f in (os.path.join(home, '.claude', 'hooks', 'repo-map.sh'), 'D:/proj/.claude/plugins/cache/p/hooks/x.js',
           os.path.join(home, '.claude.json'), 'D:/proj/.mcp.json'):
@@ -661,11 +682,6 @@ c, o = run('round', 'start', '--name', 'x', '--session', 'z1')
 ok('no round is locked for a session with no plan the user said go to', c == 1 and 'ROUND START REFUSED' in o, o)
 pz = os.path.join(tmp, 'pz.json')
 json.dump(dw, open(pz, 'w'))
-for text in ('go when ready', 'go tomorrow', 'hang on then go', 'go if the tests pass', 'go once the scouts report'):
-    run('check', pz, '--target', '60', '--session', 'z1')
-    said(text, 'z1')
-    c, o = run('go', pz, '--session', 'z1', '--answer', 'go')
-    ok(f'a go with a condition is not a go: {text}', c == 1 and 'GO REFUSED' in o, o)
 for text, tool, ti in (('this session is slow today', 'mcp__ccd_session__start_session', {'title': 'x'}),
                        ('how many agents ran last night?', 'mcp__decomp__start_agents', {'count': 4}),
                        ('did you start the agents?', 'mcp__decomp__start_agents', {'count': 4}),
@@ -675,17 +691,18 @@ for text, tool, ti in (('this session is slow today', 'mcp__ccd_session__start_s
     said(text, 'z1')
     c, o = call(tool, 'z1', **ti)
     ok(f'a mention is not an ask: {text}', c == 2, o)
-said('Yep go ahead', 'z1')
-c, o = run('go', pz, '--session', 'z1', '--answer', 'go ahead')
+run('check', pz, '--target', '60', '--session', 'z1')
+box('z1', helpers='4')
+c, o = run('go', pz, '--session', 'z1')
 c2, o2 = run('round', 'start', '--name', 'rz', '--session', 'z1')
 c3, o3 = launch('w-h x', 'haiku', 'z1')
-ok('a go made of go-words counts, and its round is locked', c == 0 and c2 == 0 and c3 == 0, o + o2 + o3)
-for k, want in ((3, 1), (2, 0)):
+ok('a ticked box counts, and its round is locked', c == 0 and c2 == 0 and c3 == 0, o + o2 + o3)
+for k, want in ((2, 1), (1, 0)):
     extra = [{'id': f'w-o{i}', 'team': 'w', 'model': 'opus', 'minutes': 1, 'after': ['w-s']} for i in range(k)]
     d = dict(dw, pieces=[*dw['pieces'][:3], *extra, dict(dw['pieces'][3], after=['w-o'] + [e['id'] for e in extra])])
     json.dump(d, open(pz, 'w'))
     c, o = run('rechart', pz, '--session', 'z1', '--after', 'w-h', '--why', 'more auditors')
-    ok(f'a re-chart from 1 Opus to {k + 1}: ' + ('refused (two more at most)' if want else 'accepted'), c == want and ('two Opus' in o) == bool(want), o)
+    ok(f'the box allows 4 helpers, a re-chart to {3 + k}: ' + ('refused' if want else 'accepted'), c == want and ('allows 4' in o) == bool(want), o)
 home = os.path.expanduser('~')
 c, o = call('Write', 'z1', file_path=os.path.join(sys.base_prefix, 'Scripts', 'claude-mem.cmd'))
 c2, o2 = call('Write', 'z1', file_path=os.path.join(home, 'AppData', 'Local', 'claude-mem', 'bin', 'x.dll'))
@@ -763,9 +780,9 @@ on('m1')
 mem(40)
 P = plan(good(), lessons='x')
 c, o = run('check', P, '--session', 'm1')
-ok('the chart shows the memory limit', 'may use 8 GB' in o, o)
-said('go', 'm1')
-run('go', P, '--session', 'm1', '--answer', 'go')
+ok('the chart shows the free memory', '40.0 GB free' in o, o)
+box('m1', memory='8 GB')
+run('go', P, '--session', 'm1')
 run('round', 'start', '--name', 'rm', '--session', 'm1')
 mem(31)
 c, o = launch('t-haiku: scout', 'haiku', session='m1')
@@ -773,14 +790,19 @@ ok('9 GB gone since the round started, limit 8: the launch is refused', c == 2 a
 mem(33)
 c, o = launch('t-haiku: scout', 'haiku', session='m1')
 ok('7 GB gone, limit 8: the launch goes', c == 0, o)
-keep = json.load(open(RAM))
-json.dump({'base': keep['base']}, open(RAM, 'w'))
-c, o = launch('t-sonnet: build', 'sonnet', session='m1')
-ok('no memory limit set: the launch is refused and says to ask the user', c == 2 and 'NO LIMIT SET' in o, o)
-json.dump(keep, open(RAM, 'w'))
 json.dump({}, open(os.path.join(STATE, 'mem-test.json'), 'w'))
 c, o = launch('t-sonnet: build', 'sonnet', session='m1')
 ok('memory that cannot be read: the launch is not refused for it', c == 0, o)
+mem(40)
+unlock()
+P = plan(good(), lessons='x')
+run('check', P, '--session', 'm1')
+box('m1')
+run('go', P, '--session', 'm1')
+run('round', 'start', '--name', 'rm2', '--session', 'm1')
+mem(2)
+c, o = launch('t-haiku: scout', 'haiku', session='m1')
+ok('Unlimited memory ticked: 38 GB gone and the launch still goes', c == 0, o)
 mem(40)
 unlock()
 
@@ -788,6 +810,64 @@ c, o = run('off', '--session', S)
 ok('off without the user saying so: refused', c == 1, o)
 c, o = launch('whatever', 'haiku')
 ok('and the mode is still on', c == 2, o)
+unlock()   # run-2 audit: a wait for a dispatcher step is a wait for the helpers before it
+dep = good() + [{'id': 'u-haiku', 'team': 'u', 'model': 'haiku', 'minutes': 1, 'after': ['t-final']},
+                {'id': 'u-sonnet', 'team': 'u', 'model': 'sonnet', 'minutes': 1, 'after': ['u-haiku']},
+                {'id': 'u-opus', 'team': 'u', 'model': 'opus', 'minutes': 1, 'after': ['u-sonnet']},
+                {'id': 'u-final', 'model': 'main', 'minutes': 1, 'after': ['u-opus']}]
+PD = plan(dep, lessons='x')
+run('check', PD, '--session', S, '--target', '200')
+box()
+run(stdin=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': S, 'tool_name': 'AskUserQuestion',
+                      'tool_input': {'questions': [], 'answers': {'Which file first?': 'a.c'}}, 'tool_response': {}}))
+c, o = run('go', PD, '--session', S)
+ok('another question after the after-chart box does not spoil the go', c == 0, o)
+said('cancel uu')
+c, o = run('cancel', 'uu', '--session', S)
+ok('cancel of a name that is no team or task: refused', c == 1 and 'neither' in o, o)
+lock('rd')
+c, o = launch('u-haiku: scout', 'haiku')
+launch('t-haiku: scout', 'haiku'), launch('t-sonnet: build', 'sonnet'), launch('t-opus: audit', 'opus')
+c2, o2 = launch('u-haiku: scout', 'haiku')
+ok('a piece after a dispatcher step waits for the helpers before that step', c == 2 and 't-opus' in o and c2 == 0, o + o2)
+unlock()
+run('check', PD, '--session', S, '--target', '200')
+box(helpers='6')
+run('go', PD, '--session', S)
+lock('rcap')
+launch('t-haiku: scout', 'haiku')
+said('cancel u')
+run('cancel', 'u', '--session', S)
+plan(good(extra=({'id': 't-sonnet-b', 'team': 't', 'model': 'sonnet', 'minutes': 5, 'after': ['t-haiku']},))
+     + dep[4:], lessons='x')
+c, o = run('rechart', PD, '--session', S, '--after', 't-haiku', '--why', 'u cancelled, t split')
+ok('cancelled pieces do not count against the helper limit', c == 0, o)
+ok('a re-chart prints the short chart, not the per-piece table', ' slack ' not in o, o)
+ok('a re-chart prints the new token estimate', 'TOKENS: about' in o, o)
+c, o = run('seven', 'q')
+ok('the starter plan has the lesson fields', '"lesson_tags"' in o and '"lessons"' in o, o)
+c, o = run('check', PD, '--session', S, '--target', '0')
+ok('a target of 0 minutes: refused in plain words', c == 1 and 'Traceback' not in o, o)
+r = subprocess.run([sys.executable, os.path.join(HERE, 'critical_path.py'), '--selftest'], capture_output=True, text=True)
+ok('the critical-path self-test passes', r.returncode == 0 and 'selftest ok' in r.stdout, r.stdout + r.stderr)
+unlock()
+LP = os.path.join(ST, 'lessons.md')   # run-3 audit
+keep = open(LP, encoding='utf8').read()
+open(LP, 'a', encoding='utf8').write(''.join(f'- [many] WRONG: loss {i} | NOW: fix {i}\n' for i in range(41)))
+c, o = run('check', plan(good(), lessons='x'), '--session', S)
+c2, o2 = run('check', plan(good(), lessons='x', lesson_tags=['many']), '--session', S)
+ok('over 40 lessons and no lesson_tags: refused without printing them', c == 1 and 'lesson_tags' in o and 'loss 7' not in o
+   and c2 == 0 and 'fix 7' in o2, o + o2)
+open(LP, 'w', encoding='utf8').write(keep)
+sp = os.path.join(ST, 'stamp.json')
+old = json.load(open(sp))
+for x in old['plans']:
+    x['time'] -= 7 * 3600
+json.dump(old, open(sp, 'w'))
+c, o = run('round', 'start', '--name', 'stale', '--session', S)
+c2, o2 = run('round', 'end', '--session', S)
+ok('a go older than 6 hours does not lock a round; ending no round says so', c == 1 and 'run out' in o and c2 == 0 and 'no round' in o2, o + o2)
+
 said("don't turn bigboss off")
 c, o = run('off', '--session', S)
 ok('off after the user said not to: refused', c == 1, o)
