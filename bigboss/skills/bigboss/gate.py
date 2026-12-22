@@ -47,13 +47,13 @@ and every helper runs, with its own name (its brief holds the full commands):
         --closes <job>,<job>    it also settled these jobs' open points, or did these waiting jobs' whole work
         --dropped "<why>"       lines another job had put into the test copy were taken out on purpose
 
-    compare <real folder>       after the merge: every file that differs between the test copy and the real folder
+    compare [<folder>]          after the merge: every file of the test copy that the real program (or the folder named) does not hold yet
     final --tests <log> --used "<first button> -> .. -> <result>" --built <file> | --no-build "<why>" [--despite "<which tests fail, and why>"]
                                 the proof of the final audit; `round end` asks for it. The log's last line is EXIT <code>:
                                 <tests> > log 2>&1; echo "EXIT $?" >> log
 
 A plan: {"task": "<the round's name>", "words": "<the user's own words>", "board": "<folder of the round's notes, with RULES.md>",
-"joined": "<folder of the test copy>", "protected": [folders nobody may change; [] = none; "!<folder>" leaves one inside out], "lesson_tags": [optional words: check prints only the lessons whose round name starts with
+"real": "<folder of the real program>", "joined": "<folder of the test copy: only the changed files, under the paths they have in real>", "protected": [folders nobody may change; [] = none; "!<folder>" leaves one inside out], "lesson_tags": [optional words: check prints only the lessons whose round name starts with
 one or whose text holds one], "lessons": "<how each earlier lesson that touches this round was applied>",
 "effort": optional {"haiku"|"sonnet"|"opus": low|medium|high|xhigh|max},
 "tasks": [{"id", "what": "<what gets built>", "words": optional, "files": optional, "after": optional [ids]}]}.
@@ -61,6 +61,8 @@ No teams, no head-counts and no minutes: nobody knows them before a scout has lo
 
 How a round runs. Haiku -> Sonnet for every job, Opus once at the end:
   - a Haiku scouts a task and cuts it into jobs (board/jobs/<task>.jobs.json); a task that is already done is only proven at the end;
+  - nobody copies the program: a job's work copy (<joined>_work/<job>) and the test copy hold only changed files, the rest is read from "real".
+    `done` deletes the work copy, and `round end` is refused while a copy is left;
   - a Sonnet builds one job in a work copy of its own, tests it, and joins it into the test copy at once; more work it finds is written down
     for the next round, never added to this one; after JOB_MAX minutes it is told to join what works and say what is missing;
   - when all is built, separate Opus auditors check and fix it task by task, side by side, and one checks the whole. A user who has their
@@ -172,7 +174,7 @@ LEVEL_JOB = {
              'already done. Then cut it into jobs that can be built at the same time, each by one builder: separate files or separate parts, "after" '
              'only where a job truly cannot start without another. A test, a check or a note belongs into the job it is about, never into one that waits for it. No job that only compiles or runs all the tests: the last check of the round does that. The number of builders follows from your list, so cut wherever it can be cut. '
              f'The list: {SHAPE}. {BEFORE} All of it already done: [].',
-    'sonnet': 'You BUILD. The scout\'s notes are a claim: check them first. Do the job in your own work copy, with its check. More work found than '
+    'sonnet': 'You BUILD. The scout\'s notes are a claim: check them first. Do the job in your own work copy, which holds only the files you change, with its check. More work found than '
               f'the job says: what your job cannot work without is part of it: do it. Everything else you find is only written down, for the next round. The list: {SHAPE}. '
               'An unknown format or rule of a game: read the game\'s own code for it first. '
               'Nobody checks this job after you until the whole round is built, and others build on it: a check you did not run, or that fails, is --not or --open, never plain done. '
@@ -193,12 +195,13 @@ RULES
 3. Keep line endings. Never remove a failing test to pass. Label guesses.
 4. Grep first, read only the line ranges you need, trim command output.
 5. {slow}
+   No copies: only the files you change are copied, never a project or game folder, and no backups. What you made for a test is deleted when the test ends, also when it fails.
 6. A long command runs in the background while you do another part of the job. Nothing else to do: run it in the foreground with
    timeout 600000. No loop that watches its output file. A fixed sleep of 30 s or more is refused.
 NOTES (the file your job names, under 300 words, these lines in this order)
 RESULT: <done, not done, why>
 EVIDENCE: <the command or probe and what it printed>
-WORK COPY: <its folder> FILES: <changed files>
+FILES: <changed files>
 NOT VERIFIED: <list, or none>
 THEN hand it on:
 {done}
@@ -477,7 +480,7 @@ def lesson(rnd, wrong, now):
     return 0
 
 
-def round_cmd(what, session, nothing_lost='', name=''):
+def round_cmd(what, session, nothing_lost='', name='', unmerged=''):
     r = _load('round.json')
     w = [s for s in r.get('working', []) if s != session]
     started, names, les0 = r.get('started', {}), r.get('names', {}), r.get('lessons0', {})
@@ -488,10 +491,10 @@ def round_cmd(what, session, nothing_lost='', name=''):
         if session in r.get('working', []):
             print(f"ROUND START REFUSED: round '{names.get(session, '')}' is working. End it first (`round end`).")
             return 1
-        if not any(x.get('session') == session and x.get('go') and x.get('items') and time.time() - x.get('time', 0) < MAX_AGE
+        if not any(x.get('session') == session and x.get('go') and x.get('items') and x.get('real') and time.time() - x.get('time', 0) < MAX_AGE
                    for x in _load('stamp.json').get('plans', [])):
             print('ROUND START REFUSED: this session has no live plan the user said go to (check, show the chart, go; '
-                  f'a go older than {MAX_AGE // 3600} h has run out).')
+                  f'a go older than {MAX_AGE // 3600} h has run out, and a chart without "real" is from an older version).')
             return 1
         les0[session] = len(_lessons())
         if SCAN is not None:
@@ -524,6 +527,10 @@ def round_cmd(what, session, nothing_lost='', name=''):
         _save_stamp(st)
         if stop:
             print('ROUND END REFUSED: ' + _stopped(x))
+            return 1
+        why = _copies_left(x, ' '.join(unmerged.split()))
+        if why:
+            print(f'ROUND END REFUSED: {why}')
             return 1
         if x.get('small'):   # nothing was built: no audit, no report
             for d in (started, names, les0):
@@ -562,6 +569,8 @@ def round_cmd(what, session, nothing_lost='', name=''):
             x['ended'] = time.time()
         x['closed'] = {'name': names.get(session, ''), 't0': t0, 'fresh': _lessons()[les0.get(session, 0):], 'tag': tag}
         _save_stamp(st)
+        import shutil
+        shutil.rmtree(os.path.join(x.get('board') or STATE, 'jobs', 'joins'), ignore_errors=True)   # what the files held before each join
         started.pop(session, None)
         names.pop(session, None)
         les0.pop(session, None)
@@ -600,6 +609,7 @@ def _report(x, name, t0, fresh, tag):
     times, chain = _clock(x, t0)
     return (f"## Round {name}: report\n{say['now']}\n\n| Task | Result | Jobs | Proof |\n|---|---|---|---|\n{rows}"
             + part('Open points', points) + part('Covered by another job', [', '.join(cover)] if cover else []) + '\n**Separate audits:** ' + (f"{n} at the end, by Opus." if (n := sum('of' in it or k == WHOLE for k, it in items.items())) else 'none; the builders checked their own jobs, and the main session did the final audit.') + '\n'
+            + '\n**Copies:** ' + (f"the test copy stays in {x['joined']}, not in the real program yet: {x['unmerged']}" if x.get('unmerged') else 'none left.') + '\n'
             + _final_line(x) + part('Not proven', say['not_proven'])
             + f'\n**Time:** {real}. **Helpers:** {len(by)}.\n{times}'
             + '\n**Time wasters:**' + (''.join(f"\n{n}. **{cell(w['what'])}** ({_min(w['min'])} min of {w['of']})\n   - **Why:** {w['why'].rstrip('.')}.\n   - **Next time:** {w['now'].rstrip('.')}."
@@ -817,7 +827,8 @@ def _guard_folders(x, session):
     if 'files' not in base:
         return False
     was = base['files']
-    diff = [p for p in {*was, *SCAN} if was.get(p) != SCAN.get(p)]
+    merged = x.get('merged', {})   # put there by the merge, and seen by `compare`
+    diff = [p for p in {*was, *SCAN} if was.get(p) != SCAN.get(p) and not (p in merged and merged[p] == SCAN.get(p))]
     if diff and x.get('stop') and _yes(session, 'protected'):
         _dump(f'protected-{session}.json', {'t': now, 'files': SCAN})
         x['base_t'] = now
@@ -849,28 +860,124 @@ def _stopped(x):
             + '\n  '.join(q['some']) + (f"\n  and {q['n'] - len(q['some'])} more" if q['n'] > len(q['some']) else ''))
 
 
-def compare(real, session):
-    """Every difference between the test copy and the real folder, by content and never by date. A merge script that skips a kind of file shows here."""
-    x = _live(_load('stamp.json'), session)
-    if not x or not os.path.isdir(real):
-        print('COMPARE REFUSED: ' + ('no round of this session is working' if not x else f'{real} is no folder'))
-        return 1
+def _linked(p):
+    """A link or a junction: what lies behind it belongs to somebody else, so it is never walked into."""
+    try:
+        return os.path.islink(p) or getattr(os.lstat(p), 'st_reparse_tag', 0) == 0xA0000003
+    except OSError:
+        return False
+
+
+def _held(root):
+    """The files a copy really holds, as names inside it."""
+    for d, ds, fs in os.walk(root) if not _linked(root) else ():
+        ds[:] = [n for n in ds if n not in ('__pycache__', '.git') and not _linked(os.path.join(d, n))]
+        yield from (os.path.relpath(os.path.join(d, n), root) for n in fs if not _linked(os.path.join(d, n)))
+
+
+def _equal(p, q):
     import filecmp
-    pair = []
-    for root in (x['joined'], real):
-        r = _real(root)
-        pair.append({os.path.relpath(p, r): v for p, v in _scan([root]).items() if not re.search(r'(^|[\\/])(__pycache__|\.git)([\\/]|$)', os.path.relpath(p, r))})
-    copy, live = pair
-    diff = [p for p in copy if p in live and (
-        copy[p][0] != live[p][0] or not filecmp.cmp(os.path.join(x['joined'], p), os.path.join(real, p), shallow=False))]
-    kinds = (('MISSING in the real folder', [p for p in copy if p not in live]), ('DIFFERENT', diff), ('ONLY in the real folder', [p for p in live if p not in copy]))
+    try:
+        return os.path.getsize(p) == os.path.getsize(q) and filecmp.cmp(p, q, shallow=False)
+    except OSError:
+        return False
+
+
+def _needless(root, real, names=None):
+    """Files of a copy that are the same as the original (it stops at SAME_MAX + 1)."""
+    out = []
+    for n in names if names is not None else _held(root):
+        if _equal(os.path.join(root, n), os.path.join(real, n)):
+            out.append(n)
+            if len(out) > SAME_MAX:
+                break
+    return out
+
+
+def _some(names):
+    return f"{', '.join(names[:5])}{' and more' if len(names) > 5 else ''}"
+
+
+def _work(x, i=''):
+    return x['joined'].rstrip('/') + '_work' + (f'/{i}' if i else '')
+
+
+def _drop():
+    """Delete the work copies of joined jobs. After the lock: a big one takes a while. A link in it goes, what it points to stays."""
+    import shutil
+
+    def writable(f, p, _):
+        os.chmod(p, 0o700)
+        f(p)
+    for p in DROP:
+        try:
+            shutil.rmtree(p, **{'onexc' if sys.version_info >= (3, 12) else 'onerror': writable})
+        except OSError as e:
+            print(f'YOUR WORK COPY {p} IS NOT GONE YET ({e}): stop what still uses it and delete it yourself, or `round end` is refused.')
+        try:
+            os.rmdir(os.path.dirname(p))   # the last one takes the folder along
+        except OSError:
+            pass
+
+
+def _copies_left(x, unmerged):
+    """Why the round's copies stop its end ('' = none is left, or the test copy is the only place that holds the work)."""
+    if not x.get('real'):   # a round from before this rule, or none
+        return ''
+    w = _work(x)
+    left = sorted(os.listdir(w)) if os.path.isdir(w) else []
+    if left:
+        return (f"{len(left)} work cop{'ies are' if len(left) > 1 else 'y is'} left in {w}: {_some(left)}. A joined or cancelled job: delete its copy. "
+                'One that never got joined holds the only copy of that work: finish it, or delete it when nothing in it is worth keeping.')
+    held = list(_held(x['joined']))
+    if not held:
+        x.pop('unmerged', None)
+        return ''
+    same = _needless(x['joined'], x['real'], held)
+    if same:
+        return (f"the test copy {x['joined']} holds files that are the same in the real program: {_some(same)}. All merged (`compare` says so): delete the whole folder. "
+                'Not merged yet: delete these files.')
+    if not unmerged:
+        return (f"the test copy {x['joined']} still holds {len(held)} file{'s' * (len(held) > 1)} the real program does not have: {_some(held)}. Merge them, `compare`, delete the folder. "
+                'Only when the user has not agreed to put it into the real program yet: --unmerged "<why>". The report tells them.')
+    x['unmerged'] = unmerged
+    return ''
+
+
+def _gone(x):
+    """What the round takes out of the program: a copy of only the changed files cannot show it, so it is a list."""
+    return [n.strip() for n in _lines(os.path.join(x['joined'], DELETED)) or [] if n.strip()]
+
+
+def compare(real, session):
+    """Every file of the test copy that the real program does not hold, by content and never by date. A merge script that skips a kind of file shows here."""
+    x = _live(_load('stamp.json'), session)
+    real = real or (x or {}).get('real', '')
+    if not x or not os.path.isdir(real) or not os.path.isdir(x['joined']):
+        print('COMPARE REFUSED: ' + ('no round of this session is working' if not x else f"{x['joined'] if os.path.isdir(real) else real or 'nothing'} is no folder"))
+        return 1
+    held, out_ = [n for n in _held(x['joined']) if n != DELETED], _gone(x)
+    kinds = (('MISSING in the real folder', [n for n in held if not os.path.exists(os.path.join(real, n))]),
+             ('DIFFERENT', [n for n in held if os.path.exists(os.path.join(real, n)) and not _equal(os.path.join(x['joined'], n), os.path.join(real, n))]),
+             (f'STILL THERE, though {DELETED} names it', [n for n in out_ if os.path.exists(os.path.join(real, n))]))
     f = _notes(x, 'compare', 'all', 'txt')
     os.makedirs(os.path.dirname(f), exist_ok=True)
     with open(f, 'w', encoding='utf8') as out:
         out.write('\n'.join(f'{k}: {p}' for k, ps in kinds for p in sorted(ps)))
     print('\n'.join(f"{k}: {len(ps)}" + ''.join(f'\n  {p}' for p in sorted(ps)[:15]) + (f'\n  and {len(ps) - 15} more' if len(ps) > 15 else '') for k, ps in kinds)
           + f'\nThe whole list: {f}')
-    return int(any(ps for _, ps in kinds[:2]))
+    if any(ps for _, ps in kinds):
+        return 1
+    now = {}
+    for n in held + out_:   # these changes of a protected folder are the merge itself
+        p = os.path.normcase(os.path.join(_real(real), n))
+        now[p] = [os.path.getsize(p), os.stat(p).st_mtime] if os.path.isfile(p) else None
+    with _lock(60):
+        st = _load('stamp.json')
+        _live(st, session).setdefault('merged', {}).update(now)
+        _save_stamp(st)
+    print(f"All {len(held)} files are in {real}. Delete {x['joined']} once every place that needs them has them.")
+    return 0
 
 
 def _min(m):
@@ -887,6 +994,9 @@ def _short(cmd):
 PARTS = ('before the first helper worked', 'scouting', 'building', 'waiting for a turn at the test copy', 'waiting: every ticked place was taken',
          'waiting: a helper was not launched or woken yet', 'the audits at the end', 'the last check of the whole', 'after the last job: final audit and report, by the main session')
 NEXT_MAX = 12   # finds the report names one by one; the others are in the file
+SAME_MAX = 20   # unchanged files a work copy may hold before `join` is refused: a tool may want a few beside it (a guess, not measured)
+DELETED = '_deleted.txt'   # in the test copy: the files the round takes out of the program, one path per line
+DROP = []   # work copies to delete once the state is saved
 JOB_MAX = 30    # minutes on one job before its builder is told to join what works (the user, 2026-12-22: a round is under an hour)
 CHECK_JOBS = 10  # jobs one auditor checks at the end (a guess, not measured yet)
 ONE_AGENT = 7   # separate changes one agent does alone: builders of om1, pt18 and r11 did 5, 7 and 11 each (medians)
@@ -1012,7 +1122,8 @@ def judge(data):
     bad = [f'"{k}" is empty: {why}' for k, why in (
         ('task', "the round's name in a few words"), ('words', "the user's own words for the tasks"),
         ('board', "the folder of this round's notes; it holds RULES.md"),
-        ('joined', 'the folder of the test copy that every built job is joined into, never the real program')) if not str(data.get(k) or '').strip()]
+        ('real', 'the folder of the real program (a new one: the empty folder it will live in). Helpers read from it whatever nobody changes'),
+        ('joined', 'the folder of the test copy, outside "real" or in a corner of it no build reads: it starts empty, and every built job puts only its changed files there')) if not str(data.get(k) or '').strip()]
     if not isinstance(data.get('protected'), list) or not all(isinstance(p, str) and p.strip(' !') for p in data['protected']):
         bad.append('"protected" is the list of folders nobody may change in this round: the user\'s own data, game dumps, the real program ([] = none; "!<folder>" leaves one inside out)')
     eff = data.get('effort') or {}
@@ -1313,19 +1424,22 @@ def _job(x, i, pid):
     seen += [p for k in it.get('of', ()) for p in (_notes(x, k, 'build'),) if os.path.isfile(p) and p not in seen]
     met = [k for k, o in items.items() if k != i and o['stage'] == 'done' and o['log'] and o['log'][-1]['t1'] > it.get('born', 0) and _near(o['files'], it['files'])][-8:]
     if i == WHOLE:
-        how = f"Work in {x['joined']} itself; no `join`. {_unproven(x)} holds what no job could prove, and the tests that never ran: prove what can be proven."
+        how = f"Work in {x['joined']} itself; no `join`. It holds only the changed files, the rest is read from {x['real']}. {_unproven(x)} holds what no job could prove, and the tests that never ran: prove what can be proven."
     elif s == 'scout':
         how = f"Before `done`, write the list of jobs to {_notes(x, i, 'jobs', 'json')}"
     elif s == 'build':
-        how = (f"Build in your own work copy of {x['joined']}, made now (it holds every job joined so far). All proven there: run `{_call(x, 'join', pid, i, 'FILES')}` with timeout 600000. "
-               f"FILES = every file or folder of {x['joined']} this job changes, the ones a tool rebuilds too. YOURS: put ALL changes in first, then run the check there. "
+        how = (f"Your work copy is {_work(x, i)}. Copy into it ONLY the files you change, under the paths they have in the program: each from {x['joined']} (what is joined so far) when it is "
+               f"there, else from {x['real']}. Everything else is read where it is, in that order: {x['board']}/RULES.md says how. Never write through a link. Test output, logs and older versions go into the work copy too, "
+               f"nowhere else: `done` deletes it. All proven: run `{_call(x, 'join', pid, i, 'FILES')}` with timeout 600000. "
+               f"FILES = every file or folder of {x['joined']} this job changes, the ones a tool rebuilds too. YOURS: put ALL changes in first (a file that is not there yet goes in whole, with your change), then run the check there. "
+               f"A file the program loses: its path on a line of {x['joined']}/{DELETED}, and name that file too. "
                'Others join other files at the same time: a check that fails in a file that is not yours is run once more after a minute. '
                'It changes nothing there (nothing to build, better left out)? No `join`: `done` with --nothing "<why>". Another joined job did all of it: --covered-by <job>. '
                f'A round is as long as its longest job: after {JOB_MAX} minutes join what works and is tested, and say the rest with --not. '
                f"More work found: write it into {_notes(x, i, 'jobs', 'json')}, under exactly this name; it waits for the next round.")
     else:
-        how = (f"All of it is in {x['joined']}. Audit there what these jobs built, by their notes: {', '.join(it['of'])}. "
-               + (f"NOT JOINED: {', '.join(k for k in it['of'] if 'NOT JOINED' in items[k].get('open', ''))}: finish them. " if any('NOT JOINED' in items[k].get('open', '') for k in it['of']) else '')
+        how = (f"All of it is in {x['joined']}: only the changed files, the rest is read from {x['real']}. Audit there what these jobs built, by their notes: {', '.join(it['of'])}. "
+               + (f"NOT JOINED: {', '.join(k for k in it['of'] if 'NOT JOINED' in items[k].get('open', ''))}: finish them (what they had is in {_work(x)}/<job>; delete that when it is joined). " if any('NOT JOINED' in items[k].get('open', '') for k in it['of']) else '')
                + f"Something is wrong: `{_call(x, 'join', pid, i, 'FILES')}` with timeout 600000 before you change a file there, fix it, run its check. "
                'No new jobs: nobody builds after you. A builder\'s open point you settled: --closes. What you cannot fix: --not "<what is missing>" or --open "<what is left to look at>".'
                + (' ON SCREEN: use it the way the user does, with real mouse clicks and keys, from the page or window they start on. A script that calls its functions '
@@ -1427,6 +1541,10 @@ def helper_cmd(what, a, session):
             bad = f"{i} rests on {', '.join(first)}, not joined yet. Hand it back: `done` with --after {','.join(first)}"
         elif i in turns and busy:   # it holds files and wants more: two who wait for each other's would wait for ever
             bad = f'{busy[0]} has one of these now. Finish without it: ' + ('say the rest with --open' if 'of' in x['items'][i] else 'list the rest as a new job (the list your job names)') + ', then `done`'
+        elif x['items'][i]['stage'] == 'build' and i not in turns:
+            same = _needless(_work(x, i), x['real'])
+            if len(same) > SAME_MAX:
+                bad = f"your work copy {_work(x, i)} holds more than {SAME_MAX} files you did not change: {_some(same)}. Delete them all and read them from {x['real']}, then `join` again"
         if bad:
             print(f'JOIN REFUSED: {bad}')
             return 1
@@ -1577,10 +1695,15 @@ def _keep_snap(x, i, kind, obj):
         json.dump(obj, f)
 
 
+def _orig(x, p):
+    """The file that counts for this place of the test copy: the one there, else the original."""
+    return p if os.path.exists(p) else os.path.join(x['real'], os.path.relpath(p, _real(x['joined'])))
+
+
 def _before(x, i, files):
     """Keep what the files of a turn held when it began (the first time counts: a helper that was gone may have left half a join)."""
     old = _snapped(x, i, 'before')
-    _keep_snap(x, i, 'before', {**{p: _lines(p) for p in _walk(files) if p not in old}, **old})
+    _keep_snap(x, i, 'before', {**{p: _lines(_orig(x, p)) for p in _walk(files) if p not in old}, **old})
 
 
 def _since(x, i):
@@ -1610,7 +1733,10 @@ def _tally(lines):
 def _compare(x, i):
     """The test copy before and after this join: (the changed files, {job: lines it had added since the work copy was made and that are gone now})."""
     before = _snapped(x, i, 'before')
-    after = {p: _lines(p) for p in {*before, *_walk(x['turns'][i]['files'])}}
+    after = {p: _lines(_orig(x, p)) for p in {*before, *_walk(x['turns'][i]['files'])}}
+    for p in after:   # a file of a named folder that came in with this turn
+        if p not in before:
+            before[p] = _lines(os.path.join(x['real'], os.path.relpath(p, _real(x['joined']))))
     changed = [p for p in after if after[p] != before.get(p, []) or after[p] is None]
     lost = {}
     for e in _since(x, i)[1]:
@@ -1634,7 +1760,7 @@ def _touched(x, names):
     root, out = _real(x['joined']), []
     for n in names:
         p = _real(os.path.join(root, re.sub(r'^/([A-Za-z])/', r'\1:/', _local(n)) if WIN else _local(n)))
-        if '*' in n or not _inside(p, root) or not (p == root or os.path.isdir(os.path.dirname(p))):
+        if '*' in n or not _inside(p, root) or not (p == root or os.path.isdir(os.path.dirname(p)) or os.path.isdir(os.path.dirname(_orig(x, p)))):
             return [], f"{n} is no place in the test copy. Name it as it is called inside {x['joined']}; of a new folder, name the folder"
         out.append(p)
     return out, ''
@@ -1743,6 +1869,10 @@ def _finish(x, pid, i, a):
                 if lost:
                     return f"{q} holds jobs that are on no list: {', '.join(map(str, lost))}. New jobs go into {f}: put them there and run `done` again"
         if mine:
+            root = _real(x['joined'])
+            same = _needless(root, x['real'], [os.path.relpath(q, root) for q in _walk(x['turns'][i]['files'])])
+            if same:
+                return f"these files of the test copy are the same as the original: {_some(same)}. Delete them there: only changed files are kept"
             changed, lost, added = _compare(x, i)
             if lost and not dropped:
                 return ('your join took out lines that other jobs had put there since your work copy was made. Put them back, or say why they go with --dropped "<why>":\n'
@@ -1764,6 +1894,8 @@ def _finish(x, pid, i, a):
         if s == 'scout':
             it['empty'] = not new   # done already, says the scout: the audit at the end proves it
         it['stage'] = 'split' if new and s == 'scout' else 'done'
+        if s == 'build' and (mine or nothing) and not owner and os.path.isdir(_work(x, i)):
+            DROP.append(_work(x, i))
         if full > 1 and got.isdigit():
             it['count'] = int(got)
         if later:
@@ -1931,6 +2063,14 @@ def check(plan_path, session):
         for k in ('board', 'joined'):
             if not p.startswith('!') and _inside(near(data[k]), p) and not any(q.startswith('!') and _inside(near(data[k]), q[1:]) for q in guarded):
                 bad.append(f'"{k}" lies in the protected folder {p}: helpers write there. Leave it out with "!{near(data[k])}"')
+    if not bad and not os.path.isdir(near(data['real'])):
+        bad.append(f'"real": {near(data["real"])} is no folder')
+    elif not bad and _inside(near(data['real']), near(data['joined'])):
+        bad.append('"joined" is the real program itself, or holds it: name a folder of its own')
+    elif not bad:
+        same = _needless(near(data['joined']), near(data['real']))
+        if same:
+            bad.append(f'"joined" holds unchanged files of the real program ({_some(same)}): no copy of the program is made any more. It starts empty; delete them')
     if bad:
         print('PLAN REFUSED:\n  ' + '\n  '.join(bad))
         return 1
@@ -1941,7 +2081,7 @@ def check(plan_path, session):
     for it in items.values():
         it['words'] = it['words'] or str(data['words'])
     x = {'time': time.time(), 'plan': path, 'session': session, 'go': False, 'task': ' '.join(str(data['task']).split()), 'words': str(data['words']), 'board': near(data['board']),
-         'joined': near(data['joined']), 'protected': guarded, 'items': items, 'men': {}, 'cap': AT_ONCE, 'effort': {**EFFORT, **(data.get('effort') or {})},
+         'real': near(data['real']), 'joined': near(data['joined']), 'protected': guarded, 'items': items, 'men': {}, 'cap': AT_ONCE, 'effort': {**EFFORT, **(data.get('effort') or {})},
          'box': _box_spec()}
     _crew(x)
     _save_stamp({'plans': plans + [x]})
@@ -1999,6 +2139,7 @@ def go(plan_path, session):
         print(f'GO REFUSED: {why}. Nothing starts: ask what to change, re-chart, and put up the box again.')
         return 1
     x.update(go=True, time=time.time(), go_msg=boxes[-1]['t'], ram=ram, cap=min(helpers or AT_ONCE, AT_ONCE), men={})
+    os.makedirs(x['joined'], exist_ok=True)
     _crew(x)
     _save_stamp(st)
     print(f"GO. Memory: {'unlimited' if ram is None else f'{ram:g} GB'}; helpers at once: {x['cap']}. Now lock the round "
@@ -2388,11 +2529,11 @@ def cli(a):
         return 0
     if a[:1] == ['new']:
         names = [t for t in a[1:] if not t.startswith('--') and t != s] or ['A']
-        print(json.dumps({'task': '', 'words': '', 'board': '', 'joined': '', 'lesson_tags': [], 'lessons': '', 'protected': None,
+        print(json.dumps({'task': '', 'words': '', 'board': '', 'real': '', 'joined': '', 'lesson_tags': [], 'lessons': '', 'protected': None,
                           'tasks': [{'id': t, 'what': '', 'files': [], 'steps': None, 'after': []} for t in names]}, indent=1))
         return 0
     if a[:1] == ['round'] and a[1:2] in (['start'], ['end']):
-        return (round_cmd(a[1], s, _opt(a, '--nothing-lost'), _opt(a, '--name')))
+        return (round_cmd(a[1], s, _opt(a, '--nothing-lost'), _opt(a, '--name'), _opt(a, '--unmerged')))
     if a[:1] == ['waste'] and len(a) > 1:
         return waste(a[1], s, *(_opt(a, f'--{k}') for k in ('cause', 'why', 'now', 'quote', 'say')))
     if a[:1] == ['lesson']:
@@ -2427,8 +2568,8 @@ def cli(a):
 if __name__ == '__main__':
     a = sys.argv[1:]
     _look_first(a)
-    if a[:1] == ['compare'] and len(a) > 1:   # reads whole folders: without the lock
-        sys.exit(compare(a[1], _opt(a, '--session')))
+    if a[:1] == ['compare']:   # reads many files: without the lock
+        sys.exit(compare(a[1] if a[1:] and not a[1].startswith('--') else '', _opt(a, '--session')))
     if a[:1] in (['join'], ['watch'], ['heavy']):   # these wait, so they take the lock again and again instead of keeping it
         wait, step = (JOIN_WAIT, 3) if a[0] != 'watch' else (WATCH_WAIT, 15)
         code = _patient(lambda: cli(a) if a[0] != 'watch' else look(_opt(a, '--session'), True), wait, step)
@@ -2438,5 +2579,6 @@ if __name__ == '__main__':
     if a:
         with _lock(60):
             code = cli(a)
+        _drop()
         sys.exit(code)
     sys.exit(hook())

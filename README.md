@@ -15,6 +15,8 @@ only your tasks: no teams, no head-counts, no minutes.
 - The gate counts the jobs that wait and says how many builders to add, up to the number you ticked.
 - Whoever finishes gets the next job at once. Nobody waits for a team, and no job waits for a certain helper.
 - The critical path decides the order: the job that the longest chain of other jobs waits for is handed out first.
+- Nobody copies your program. A job and the test copy hold only the files that change, the rest is read from the original. A job's copy is
+  deleted once it is joined and checked, and a round can't end while copies are left.
 - A builder tests its job and joins it into a test copy straight away, side by side with others unless they need the same file. There is no big merge at the end.
 - Nothing is added to a working round. What a builder finds on the way is written down for the next round and shown in the report.
 - A builder who is thirty minutes into a job is told to join what works. What is then missing shows as not done.
@@ -97,7 +99,7 @@ What the agent runs for you (`python gate.py <command>`):
 | `watch` | The same, but it waits until somebody is needed. |
 | `release <helper>` | Puts the job of a helper that is gone back on the list. |
 | `amend <job> --note / --after / --covered-by` | Corrects a job nobody has begun. |
-| `compare <real folder>` | After the merge: every file that is missing or differs. |
+| `compare [<folder>]` | After the merge: every changed file the real program does not hold yet, and files that should be gone. |
 | `report` | Takes the agent's own words for the report from one form and prints the report, the same shape every round. |
 | `final --tests <log> --used "..." --built <file>` | The proof of the final audit. `round end` is refused without it. |
 | `audits on` / `audits off` | Separate Opus auditors at the end of every round. On unless you turn them off. |

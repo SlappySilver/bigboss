@@ -53,10 +53,16 @@ find out what the work is, and the gate counts it. One line per task:
   longest chain of jobs, however many helpers there are.
 
 And for the round:
-- `board`: the round's folder. Write its `RULES.md` once: safety rules, forbidden files, build traps, how a work copy is made,
-  how a job is joined and checked in the test copy, how many builds may run at once. Builders join side by side when their
+- `board`: the round's folder. Write its `RULES.md` once: safety rules, forbidden files, build traps, how many builds may run at once, and how a build
+  and a test run with only the changed files: which setting, search path or argument makes them look in the work copy first, then in
+  the test copy, then in the real program, and where their output goes (into the work copy, never into the real program). A tool that
+  insists on one whole folder gets links to the original for what it only reads, never for a file it writes. Builders join side by side when their
   files differ, so never write "one job at a time" there; name the files a tool rebuilds, because whoever runs it must name them too.
-- `joined`: the test copy, a folder made from the program as it is now. The real program is touched only after step 7.
+- `real`: the folder of the real program. Helpers read from it everything nobody changes. It is touched only after step 7: put it into
+  `protected` where that is possible (the merge itself raises no alarm once `G compare` has seen it).
+- `joined`: the test copy, a new empty folder. It holds only the changed files, under the paths they have in `real`; a file the program
+  loses is a line in its `_deleted.txt`. NOBODY COPIES THE PROGRAM (the owner, 2026-12-22: "I don't want copies and things we don't
+  need"): no work copy of it, no test copy, no backup. A job's own changed files lie in `<joined>_work/<job>`, and `done` deletes them.
 - `protected`: every folder nobody may change: the user's own data, game dumps, their real layout ([] = none; `"!<folder>"` leaves one
   inside it out). The gate compares it after every job, whatever wrote there, and a change stops the round.
 - `lesson_tags`: this project's round prefixes, e.g. ["pt", "pp"]; `lessons`: how each printed lesson that touches this
@@ -109,8 +115,10 @@ Not sure which: one box with those four as options.
 only one, so go through every task yourself. An audit command of the user's own (ten audits, say) runs only when they ask for it. Now you: rerun
 the tests yourself and use the real program with your own hands. (A project rule against opening the program wins: say so
 under "Not proven".) Read `jobs/WHOLE.open.md`: every line nobody could prove. Its first line holds the tests that were too long
-for the round: run each once. Then the test copy becomes the real program: after the merge `G compare <real folder>` names every file that
-is missing or differs. Then prove it: `G final --tests <log> --used "<first button> -> .. -> <result>" --built <file>`. The log ends with a line
+for the round: run each once. Then the test copy goes into the real program: after the merge (and the lines of `_deleted.txt`) `G compare`
+names every file that is missing, differs or should be gone; `G compare <folder>` does it for another place it was installed to. All there:
+delete the test copy, and every test folder, log and old build of the round. `round end` is refused while a copy is left. The user has not agreed
+to the merge yet: `G round end --unmerged "<why>"`, and the report tells them where it lies. Then prove it: `G final --tests <log> --used "<first button> -> .. -> <result>" --built <file>`. The log ends with a line
 `EXIT <code>`; the clicks are yours, with the real mouse; a fix after the tests needs them again. (Nobody may open the program: `--used "none: <why>"`.)
 Without it `round end` is refused.
 

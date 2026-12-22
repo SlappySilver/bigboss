@@ -26,6 +26,8 @@ WIN = os.name == 'nt'   # some cases are about Windows spellings of a path: they
 
 
 def run(*args, stdin=None, words=True):
+    if args[:2] == ('round', 'end') and '--unmerged' not in args and words != 'copies':   # tests about something else leave the test copy as it is
+        args = (*args, '--unmerged', 'a test')
     r = subprocess.run([sys.executable, *(() if args else ('-I', '-S')), GATE, *args], input=stdin, capture_output=True, text=True)
     m = words and re.search(r'the report needs your words in (.*?report\.json): ', r.stdout)
     if m and args[:2] == ('round', 'end'):   # the dispatcher's words, for every test that is about something else
@@ -104,7 +106,7 @@ BOARD = tempfile.mkdtemp(prefix='bb-test-board-')
 atexit.register(lambda: shutil.rmtree(BOARD, ignore_errors=True))
 open(os.path.join(BOARD, 'RULES.md'), 'w').write('no pushes')
 def plan(tasks=None, name='plan.json', sized=True, **over):
-    d = {'task': 'menus', 'words': 'build x', 'board': BOARD, 'joined': JOINED, 'protected': [], 'tasks': tasks or [{'id': 'T', 'what': 'x is built'}], **over}
+    d = {'task': 'menus', 'words': 'build x', 'board': BOARD, 'real': REAL, 'joined': JOINED, 'protected': [], 'tasks': tasks or [{'id': 'T', 'what': 'x is built'}], **over}
     if sized and isinstance(d['tasks'], list):
         d['tasks'] = [{'steps': 9, **t} if isinstance(t, dict) else t for t in d['tasks']]
     p = os.path.join(tmp, name)
@@ -212,6 +214,8 @@ def mem(free, total=64):
 ST = os.environ['BIGBOSS_STATE']
 JOINED = tempfile.mkdtemp(prefix='bb-test-joined-')
 atexit.register(lambda: shutil.rmtree(JOINED, ignore_errors=True))
+REAL = tempfile.mkdtemp(prefix='bb-test-program-')
+atexit.register(lambda: shutil.rmtree(REAL, ignore_errors=True))
 
 
 def T(*ids, **kw):
@@ -235,7 +239,8 @@ ok('a session that is not in the mode is left alone', c == 0, o)
 
 # ---- the plan: tasks, no teams, no minutes
 for what, kw, word in (("without the user's words", {'words': ''}, 'words'), ('without a board', {'board': ''}, 'board'),
-                       ('without a test copy', {'joined': ''}, 'joined'), ('with an effort nobody knows', {'effort': {'opus': 'huge'}}, 'effort'),
+                       ('without a test copy', {'joined': ''}, 'joined'), ('without the real program', {'real': ''}, '"real" is empty'),
+                       ('with a real program that is no folder', {'real': REAL + '/nope'}, 'is no folder'), ('whose test copy is the real program', {'joined': REAL}, 'is the real program itself'), ('with an effort nobody knows', {'effort': {'opus': 'huge'}}, 'effort'),
                        ('where a task waits for nobody known', {'tasks': T('A', after=['Z'])}, 'not a job of the round'),
                        ('with one name twice', {'tasks': T('A', 'a')}, 'taken'), ('with a task without a name', {'tasks': [{'what': 'x'}]}, 'own "id"'),
                        ('with a task that says nothing', {'tasks': [{'id': 'A'}]}, '"what" is empty'),
@@ -1471,6 +1476,98 @@ c, o = run('compare', real, '--session', 'tj')
 shutil.copytree(JOINED, real, dirs_exist_ok=True)
 c2, o2 = run('compare', real, '--session', 'tj')
 ok('a merge that skipped a kind of file, and one that differs: both are named; none left: said so', c == 1 and 'tool.cs' in o.lower() and 'same.txt' in o and c2 == 0, o + o2)
+unlock()
+
+# ---- no copies: only changed files, gone when they have served (2026-12-22)
+prog, layer = tempfile.mkdtemp(prefix='bb-test-real-'), os.path.join(tempfile.mkdtemp(prefix='bb-test-layer-'), 'joined')
+atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in (prog, os.path.dirname(layer))])
+
+
+def put(root, name, text):
+    p = os.path.join(root, name)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w') as f:
+        f.write(text)
+    return p
+
+
+for n in range(30):
+    put(prog, f'data/d{n}.txt', f'data number {n}')
+put(prog, 'src/main.c', 'line one\nline two\nline three\n')
+put(prog, 'src/old.c', 'nobody needs this\n')
+shutil.copytree(prog, layer)
+on('nc')
+c, o = run('check', plan(T('A'), name='nc.json', lessons='x', real=prog, joined=layer), '--session', 'nc')
+ok('a test copy made as a copy of the program: refused', c == 1 and 'holds unchanged files' in o, o)
+shutil.rmtree(layer)
+start(T('A'), sid='nc', name='nc', real=prog, joined=layer, protected=[prog])
+go_all('nc')
+hand_on('Haiku-1', 'nc', T('k1', 'k2', 'k3', 'k4'))
+go_all('nc')
+ok('the test copy starts as an empty folder', os.listdir(layer) == [])
+wk = lambda i: os.path.join(layer + '_work', i)
+o = run('take', holder('k1', 'nc'), '--session', 'nc')[1]
+ok('a builder is told its folder, that it holds only changed files, and where the rest is read', 'joined_work/k1' in o and 'ONLY the files you change' in o and os.path.basename(prog) in o and '_deleted.txt' in o, o)
+shutil.copytree(prog, wk('k1'))
+o = join('k1', 'src/main.c', sid='nc')
+ok('a work copy that is a copy of the program: its join is refused', 'JOIN REFUSED' in o and 'did not change' in o and 'k1' not in state('nc').get('turns', {}), o)
+shutil.rmtree(wk('k1'))
+os.chmod(put(wk('k1'), 'src/main.c', 'line one\nline two\nline three\nk1 was here\n'), 0o400)
+if WIN:
+    subprocess.run(['cmd', '/c', 'mklink', '/J', os.path.join(wk('k1'), 'data'), os.path.join(prog, 'data')], capture_output=True)
+else:
+    os.symlink(os.path.join(prog, 'data'), os.path.join(wk('k1'), 'data'))
+ok('(the link in the work copy works)', len(os.listdir(os.path.join(wk('k1'), 'data'))) == 30)
+o = join('k1', 'src/main.c', 'data/d1.txt', sid='nc')
+ok('a file only the original has can be named for a join; a link to the original counts as no copy', 'YOURS' in o, o)
+put(layer, 'src/main.c', open(os.path.join(prog, 'src/main.c')).read())
+c, o = closed('k1', sid='nc')
+ok('an unchanged file in the test copy: `done` is refused', c == 1 and 'same as the original' in o and 'main.c' in o and os.path.isdir(wk('k1')), o)
+put(layer, 'src/main.c', 'line one\nline two\nline three\nk1 was here\n')
+c, o = closed('k1', sid='nc')
+ok('joined and checked: the work copy is gone, read-only file and all, and what its link led to is still there', c == 0 and not os.path.exists(wk('k1')) and len(os.listdir(os.path.join(prog, 'data'))) == 30, o)
+ok('a file that was named but not changed counts as not changed', [os.path.basename(p) for p in state('nc')['joins'][-1]['files']] == ['main.c'], str(state('nc')['joins']))
+join('k2', 'src', sid='nc')
+put(layer, 'src/main.c', 'line one\nline two\nline three\nk2 was here\n')
+c, o = closed('k2', sid='nc')
+ok("another job's line is lost in the join: refused as before", c == 1 and 'k1 was here' in o, o)
+put(layer, 'src/main.c', 'line one\nline two\nline three\nk1 was here\nk2 was here\n')
+c, o = closed('k2', sid='nc')
+join('k3', '_deleted.txt', sid='nc')
+put(layer, '_deleted.txt', 'src/old.c\n')
+put(wk('k3'), 'log.txt', 'x')
+c2, o2 = closed('k3', sid='nc')
+put(wk('k4'), 'half.c', 'half')
+c3, o3 = closed('k4', '--not', 'the merge', sid='nc')
+ok('work that was never joined keeps its copy: it is the only one', c == c2 == c3 == 0 and os.path.isdir(wk('k4')) and not os.path.exists(wk('k3')), o + o2 + o3)
+finish('nc')
+END = lambda *a: run('round', 'end', '--session', 'nc', '--nothing-lost', 'x', *a, words='copies')
+c, o = END('--unmerged', 'x')
+ok('round end while a work copy is left: refused, and it is named', c == 1 and 'work copy is left' in o and 'k4' in o, o)
+shutil.rmtree(layer + '_work')
+c, o = END()
+ok('round end while the test copy holds unmerged work: refused', c == 1 and 'does not have' in o and '--unmerged' in o, o)
+c, o = run('compare', '--session', 'nc')
+ok('compare names what is not merged, also a file that should be gone', c == 1 and 'DIFFERENT: 1' in o and re.search(r'STILL THERE.*: 1', o) and 'MISSING in the real folder: 0' in o, o)
+put(prog, 'src/main.c', open(os.path.join(layer, 'src/main.c')).read())
+os.remove(os.path.join(prog, 'src/old.c'))
+c, o = run('compare', '--session', 'nc')
+c2, o2 = END('--unmerged', 'x')
+ok('all merged: compare says so, and the test copy is a copy now: round end is refused until it is gone', c == 0 and 'Delete' in o and c2 == 1 and 'delete the whole folder' in o2 and 'STOPPED' not in o2, o + o2)
+shutil.rmtree(layer)
+put(prog, 'data/d3.txt', 'a stray write')
+c, o = END()
+ok('the merge into a protected program is no alarm, another change in it still is', c == 1 and 'ROUND STOPPED: 1 file ' in o and 'd3.txt' in o, o)
+put(prog, 'data/d3.txt', 'data number 3')
+p3 = os.path.join(prog, 'data', 'd3.txt')
+base = json.load(open(os.path.join(ST, 'protected-nc.json')))['files'][os.path.normcase(os.path.realpath(p3))]
+os.utime(p3, (base[1], base[1]))
+ok('(the round has its notes of what files held)', os.path.isdir(os.path.join(BOARD, 'jobs', 'joins')))
+c, o = END()
+for w in re.findall(r'^(W\d): ', o, re.M):
+    run('waste', w, '--cause', 'plan', '--why', 'x', '--now', 'y', '--session', 'nc')
+c, o = END('--unmerged', 'never read') if c else (c, o)
+ok('no copy left: the round ends, says so, and its notes of what files held are gone too', c == 0 and '**Copies:** none left.' in o and not os.path.exists(os.path.join(BOARD, 'jobs', 'joins')), o)
 unlock()
 import gate as G
 ok('slow commands are grouped by what they do, not by their folders',

@@ -1,7 +1,7 @@
 {
   "name": "bigboss",
   "displayName": "Big Boss",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "Big Boss mode: one shared list of jobs. Haiku scouts find out what has to be done, as many Sonnets as there are jobs build and join it, separate Opus auditors check it at the end, and a gate refuses any helper launch outside a round the user said go to.",
   "author": { "name": "SlappySilver" },
   "keywords": ["orchestration", "subagents", "critical-path"]
