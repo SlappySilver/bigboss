@@ -6,7 +6,7 @@
     {
       "name": "bigboss",
       "source": "./bigboss",
-      "description": "Big Boss mode: Haiku scouts, Sonnet builds, Opus audits, sized by the critical path, with a launch gate."
+      "description": "Big Boss mode: one shared list of jobs, Haiku scouts, Sonnet builds, Opus audits, helpers added by the count of jobs, with a launch gate."
     }
   ]
 }

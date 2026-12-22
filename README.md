@@ -1,31 +1,23 @@
 # Big Boss (Claude Code plugin)
 
-Big Boss mode runs work as rounds of small teams. One team per group of related tasks: Haiku scouts, Sonnet builds, Opus audits. Team
-sizes come from the critical path. One merge team brings everything in, and the main session does one final audit.
+Big Boss mode runs work as rounds. All jobs of a round are on one shared list. Haiku scouts find out what has to be done, as many
+Sonnets as there are jobs build it, as many Opus as there are built jobs audit and join it. The main session does one final audit.
 
 A gate (a hook) stands between the main session and its helpers. With the mode on it refuses any helper launch that is
-not a piece of a chart you ticked Start for, and it refuses the usual ways around the chart.
+not part of a round you ticked Start for, and it refuses the usual ways around the chart.
 
-## Critical path
+## Nobody waits, nobody guesses
 
-**Every round is sized by the critical path, and no helper starts before the chart exists.**
+**The number of helpers follows the work.** Before a scout has looked, nobody knows how much there is to do. So the plan holds
+only your tasks: no teams, no head-counts, no minutes.
 
-What that is, in plain words: write down every piece of work, how long it takes, and which pieces must wait for
-which. Follow each chain of waiting from start to finish and add up the minutes. The longest chain is the critical
-path. The round can never finish sooner than that chain, however many helpers you add.
-
-So the chart answers two questions before anything launches:
-
-- **How long will the round take?** As long as the longest chain.
-- **Where does another helper help?** Only on that chain. Splitting a piece on it shortens the round. A helper added
-  anywhere else costs tokens and saves no time.
-
-Example: a scout takes 2 minutes, two builders take 10 and 6 side by side, and an auditor takes 8 after both. The
-longest chain is 2 + 10 + 8 = 20 minutes. Speeding up the 6-minute builder changes nothing. Splitting the 10-minute
-job in two does.
-
-After each group reports, the chart is redone with the real times, so the plan follows what was learned and not the
-first guess.
+- A scout looks at a task and cuts it into jobs. A task that is already done goes straight to an auditor.
+- The gate counts the jobs that wait and says how many builders and auditors to add, up to the number you ticked.
+- Whoever finishes gets the next job at once. Nobody waits for a team, and no job waits for a certain helper.
+- The critical path decides the order: the job that the longest chain of other jobs waits for is handed out first.
+- An auditor joins each proven job into a test copy straight away, one at a time. There is no big merge at the end.
+- A builder who finds more work puts it on the list, and it gets a helper of its own.
+- Minutes are measured per job, never estimated by anyone. The time left is worked out from the measured ones.
 
 ## Known weaknesses
 
@@ -36,8 +28,8 @@ It cannot see:
 - a script or a wildcard that hides a folder's name,
 - clicks on the screen,
 - which chart the agent actually showed you,
-- whether what the agent wrote in a helper's brief is right (it checks the shape and adds the rules itself),
-- whether the lessons it wrote down are true.
+- whether a helper's notes are true (the next level proves them), or whether it really joined its job,
+- whether the lessons and the reasons for lost time it wrote down are true (the minutes are measured, the reasons are not).
 
 It can also refuse an honest command now and then, because a word in it looked like a way around. When that happens
 the agent should tell you and word the command another way.
@@ -74,16 +66,16 @@ it, and it cannot change the steps:
 
 - With each message of yours the gate tells the agent which step comes now, from the state of the round.
 - The chart, every box and the report are printed by the gate and go out word for word.
-- Every helper's brief has the same four parts, and the gate adds the same rules and report shape to each.
+- The gate writes every helper's brief, the same for each of its level.
 
 ## What a round looks like
 
 1. The agent takes your tasks and reads each one back in one line.
-2. It shows the chart: teams, what each builds, helpers, minutes.
-3. A box comes up: start or change the chart, how much memory, how many helpers. Nothing starts before your tick.
-4. Scouts, then builders, then auditors, in that order. After each group the chart is redone from what was learned.
-5. One merge team brings all the work in at once and tests the whole.
-6. The main session audits, writes down what went wrong as lessons, and sends the report.
+2. It shows the chart: what gets built, and what waits for what.
+3. A box comes up: start or change the chart, how much memory, how many helpers at once. Nothing starts before your tick.
+4. Scouts cut the tasks into jobs. Builders are added while the scouts still look, auditors while the builders still build.
+5. Every audited job goes into the test copy. When all are in, one last auditor checks the whole.
+6. The main session audits, explains every time waster the gate measured, and sends the report.
 
 ## Commands
 
@@ -95,27 +87,66 @@ What the agent runs for you (`python gate.py <command>`):
 | Command | What it does |
 |---|---|
 | `next` | Prints the step that comes now. |
-| `seven <team>` | Prints a starting plan to edit. |
-| `check plan.json --target <minutes>` | Checks the plan, prints the chart and the box. |
-| `go plan.json` | Reads your ticks and opens that chart. |
+| `new <task> <task> ...` | Prints a plan to fill in. |
+| `check plan.json` | Checks the plan, prints the chart and the box. |
+| `go plan.json` | Reads your ticks and opens that round. |
 | `round start --name <round>` | Locks the round. No new task goes in until it ends. |
-| `rechart plan.json --after <pieces> --why "..."` | Redoes the chart after a group reports. |
-| `add plan.json --why "..."` | Adds a helper when something unexpected comes up. |
-| `ask cancel <team>` / `cancel <team>` | Prints the box / cancels after your Yes. |
+| `crew` | Says who to launch or wake now, by the count of jobs that wait. |
+| `watch` | The same, but it waits until somebody is needed. |
+| `release <helper>` | Puts the job of a helper that is gone back on the list. |
+| `ask cancel <task>` / `cancel <task>` | Prints the box / cancels after your Yes. |
 | `ask on`, `off`, `session`, `schedule`, `agents` | Prints the box for that decision. |
+| `waste <W1> --cause ... --why "..." --now "..."` | Explains one time waster the gate measured. |
 | `lesson --round <name> --wrong "..." --now "..."` | Writes down what went wrong and what changes. |
-| `round end` | Ends the round, once its lessons are written, and prints the report. |
+| `round end` | Ends the round, once its time wasters are explained and its lessons written, and prints the report. |
+| `take`, `join`, `done` | What the helpers run: get a job, their turn at the test copy, hand the job on. |
 | `python test_gate.py` | Proves the gate's rules in a temp folder. |
+
+## Model versions
+
+A plan names only the level (haiku, sonnet, opus). Claude Code picks the version. To choose it yourself, put this in the
+`env` part of `~/.claude/settings.json` and start a new session. The chart shows what each level is set to.
+
+```json
+"ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6",
+"ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-6"
+```
+
+The token estimates were measured on 5.5 models.
+
+## Speed
+
+- Helpers are added by count: one Sonnet per waiting job, one Opus per built job, one Haiku per four tasks. At most 18 at once.
+- When every place is taken and built jobs wait, a builder who finishes makes room for an auditor.
+- Each level runs at an effort: scouts low, builders medium, auditors high. A plan can set another. These defaults are a guess;
+  `round end` prints a row per helper for the ledger, so you can judge them.
+- A fixed sleep of 30 seconds or more is refused in a round. Every helper is told to make slow commands finish sooner, and told
+  again after a command over 15 seconds (once a minute at most). This starts the gate once more per shell command: about 0.1 s
+  on the author's PC.
+
+## Where the time went
+
+The report at the end of a round shows:
+
+- a table of the minutes that held up the end: scouting, building, auditing, waiting for a helper, waiting for a turn at the test
+  copy, the final audit. The rows add up to the whole round.
+- the longest chain of jobs, and the minutes per level.
+- the time wasters: long waits, a job that took more than twice as long as the others, commands over 15 seconds, work that was
+  cancelled or already done. The gate measures them, and the round cannot end until the agent has explained the six biggest.
+- your prompts: the words of yours that cost time, and how to say it better. The gate checks that you really wrote them.
+
+Commands that run in the background are not timed. For this the gate keeps your messages of the round in its state folder on
+your PC, until the next round starts.
 
 ## Token use
 
-Every helper costs 110-260k tokens before it works, so rounds group related tasks into one team, send follow-ups to
-the same helper, keep shared rules in one RULES.md per round, and print only the lessons that match the plan's
-`lesson_tags` (rules only). `check` prints the round's token estimate.
+Every helper costs 110-260k tokens before it works, so it takes job after job, one that rests is woken before a new one is launched,
+shared rules live in one RULES.md per round, and only the lessons that match the plan's `lesson_tags` are printed (rules only).
+More helpers at once finish sooner and cost more: the number you tick is that choice.
 
 ## Tested on
 
-- Windows 11 with Python 3.12: 268 test cases pass (2026-12-19).
+- Windows 11 with Python 3.12: 308 test cases pass (2026-12-21).
 - Linux (WSL2) with Python 3.13: 253 test cases passed on the 2026-12-04 version; not re-run since.
 - Mac: never run. The memory read for Mac is untried.
 
@@ -128,13 +159,12 @@ The plugin install itself (the two `claude plugin` commands) has not been tried 
   hooks starts something else, add its name to `HOOK_PROGS` in `gate.py`.
 - Outside Windows, only Python's library folder is guarded, not the whole Python install.
 - A helper's own tool calls are not charted. The gate watches the session that launches helpers.
-- A helper may message the main session only to add or remove men (a first line with "split: yes", `ADD:` or
-  `REMOVE:`). The gate reads the words: it cannot tell whether the split is real.
+- A helper sends the main session no messages. Its results are in its notes; a question ends its turn.
 - The memory limit is checked when a helper starts, not while it runs. It counts all memory that went since the
   round started, so another program you open counts too, and memory you free by closing one lets the helpers take that much more.
   If the memory cannot be read, the limit is shown but not
   enforced.
-- A re-chart may grow a round to 18 helpers and add two Opus. More needs a new chart and your go.
+- The app allows about 20 helpers at once (an older note, not measured again). The gate stops at 18.
 
 ## Support
 
