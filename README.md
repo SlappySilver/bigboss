@@ -102,6 +102,7 @@ What the agent runs for you (`python gate.py <command>`):
 | `compare [<folder>]` | After the merge: every changed file the real program does not hold yet, and files that should be gone. |
 | `report` | Takes the agent's own words for the report from one form and prints the report, the same shape every round. |
 | `final --tests <log> --used "..." --built <file>` | The proof of the final audit. `round end` is refused without it. |
+| `disk <GB>` | A round starts only with this much free disk space (10 GB until you set it). The report shows what the round's copies took and left. |
 | `audits on` / `audits off` | Separate Opus auditors at the end of every round. On unless you turn them off. |
 | `ask cancel <task>` / `cancel <task>` | Prints the box / cancels after your Yes. |
 | `ask on`, `off`, `session`, `schedule`, `agents`, `protected` | Prints the box for that decision. |

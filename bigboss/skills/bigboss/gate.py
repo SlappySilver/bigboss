@@ -11,6 +11,7 @@ PreToolUse hook runs this file with no arguments (JSON on stdin). The dispatcher
     check plan.json             judge the plan, print the chart and the box to put up. Nothing may launch yet.
     go plan.json                the user ticked the after-chart box (Start, memory, helpers at once): its answers, which
                                 only the app can write (PostToolUse on AskUserQuestion), set the round's limits
+    disk [<GB>]                 a round starts only with this much free space on the drive of its test copy (DISK_GB until set)
     audits [on|off]             separate Opus auditors at the end of every round of this PC (on, unless the user says off)
     round start --name <r> / round end   lock the round (no new task until `round end`) / open it again
     report                      take the dispatcher's words from <board>/jobs/report.json; after `round end` print the report again
@@ -399,6 +400,43 @@ def _mem():
         return None
 
 
+def _free(p):
+    """Free space in GB on the drive of this folder, or None when it cannot be read."""
+    import shutil
+    fake = os.path.join(STATE, 'disk-test.json')   # for the tests, as in _mem
+    if os.environ.get('BIGBOSS_STATE') and os.path.exists(fake):
+        return float(_load('disk-test.json')['free'])
+    while not os.path.isdir(p) and os.path.dirname(p) != p:
+        p = os.path.dirname(p)
+    try:
+        return shutil.disk_usage(p).free / 2**30
+    except OSError:
+        return None
+
+
+def _size(root):
+    """GB in a folder, links not followed."""
+    n = 0
+    for d, ds, fs in os.walk(root) if not _linked(root) else ():
+        ds[:] = [k for k in ds if not _linked(os.path.join(d, k))]
+        for f in fs:
+            try:
+                n += os.lstat(os.path.join(d, f)).st_size
+            except OSError:
+                pass
+    return n / 2**30
+
+
+def _disk_line(x):
+    """What the round's copies took, and what is left of them. The free space shows a copy made anywhere else."""
+    k = x.get('disk')
+    if not k:
+        return ''
+    gb = lambda v: 'unknown' if v is None else f'{v:.0f} GB' if v >= 10 or not v else f'{v:.1f} GB' if v >= 0.05 else 'under 0.1 GB'
+    return (f" Work copies took {gb(k['work'])}, the test copy {gb(k['joined'])}; left behind: {gb(k.get('left', 0))}. "
+            f"Free on the drive: {gb(k['free0'])} at the start, {gb(k.get('free1'))} at the end (other programs count too).")
+
+
 def _mem_line():
     m = _mem()
     return f'MEMORY: the PC has {m[0]:.0f} GB, {m[1]:.1f} GB free now.' if m else 'MEMORY: cannot be read on this system, so a limit is not enforced.'
@@ -496,6 +534,16 @@ def round_cmd(what, session, nothing_lost='', name='', unmerged=''):
             print('ROUND START REFUSED: this session has no live plan the user said go to (check, show the chart, go; '
                   f'a go older than {MAX_AGE // 3600} h has run out, and a chart without "real" is from an older version).')
             return 1
+        st = _load('stamp.json')
+        x = next(p for p in reversed(st['plans']) if p.get('session') == session and p.get('go') and p.get('items') and p.get('real'))
+        need = _load('own.json').get('disk_gb', DISK_GB)
+        free = _free(x['joined'])
+        if free is not None and free < need:
+            print(f"ROUND START REFUSED: {free:.0f} GB free on the drive of {x['joined']}, and a round starts only with {need:g} GB. Tell the user: they make room, "
+                  'or name another amount (`disk <GB>`, only on their word).')
+            return 1
+        x['disk'] = {'work': 0, 'joined': 0, 'free0': free}
+        _save_stamp(st)
         les0[session] = len(_lessons())
         if SCAN is not None:
             _dump(f'protected-{session}.json', {'t': time.time(), 'files': SCAN})
@@ -567,6 +615,9 @@ def round_cmd(what, session, nothing_lost='', name='', unmerged=''):
                 print(f'ROUND END REFUSED: {why}')
                 return 1
             x['ended'] = time.time()
+            if x.get('disk'):
+                left = _size(x['joined'])
+                x['disk'].update(left=left, joined=max(left, x['disk']['joined']), free1=_free(x['joined']))
         x['closed'] = {'name': names.get(session, ''), 't0': t0, 'fresh': _lessons()[les0.get(session, 0):], 'tag': tag}
         _save_stamp(st)
         import shutil
@@ -609,7 +660,7 @@ def _report(x, name, t0, fresh, tag):
     times, chain = _clock(x, t0)
     return (f"## Round {name}: report\n{say['now']}\n\n| Task | Result | Jobs | Proof |\n|---|---|---|---|\n{rows}"
             + part('Open points', points) + part('Covered by another job', [', '.join(cover)] if cover else []) + '\n**Separate audits:** ' + (f"{n} at the end, by Opus." if (n := sum('of' in it or k == WHOLE for k, it in items.items())) else 'none; the builders checked their own jobs, and the main session did the final audit.') + '\n'
-            + '\n**Copies:** ' + (f"the test copy stays in {x['joined']}, not in the real program yet: {x['unmerged']}" if x.get('unmerged') else 'none left.') + '\n'
+            + '\n**Copies:** ' + (f"the test copy stays in {x['joined']}, not in the real program yet: {x['unmerged']}" if x.get('unmerged') else 'none left.') + _disk_line(x) + '\n'
             + _final_line(x) + part('Not proven', say['not_proven'])
             + f'\n**Time:** {real}. **Helpers:** {len(by)}.\n{times}'
             + '\n**Time wasters:**' + (''.join(f"\n{n}. **{cell(w['what'])}** ({_min(w['min'])} min of {w['of']})\n   - **Why:** {w['why'].rstrip('.')}.\n   - **Next time:** {w['now'].rstrip('.')}."
@@ -995,6 +1046,7 @@ PARTS = ('before the first helper worked', 'scouting', 'building', 'waiting for 
          'waiting: a helper was not launched or woken yet', 'the audits at the end', 'the last check of the whole', 'after the last job: final audit and report, by the main session')
 NEXT_MAX = 12   # finds the report names one by one; the others are in the file
 SAME_MAX = 20   # unchanged files a work copy may hold before `join` is refused: a tool may want a few beside it (a guess, not measured)
+DISK_GB = 10   # free space a round needs until the user sets it (a guess, not measured)
 DELETED = '_deleted.txt'   # in the test copy: the files the round takes out of the program, one path per line
 DROP = []   # work copies to delete once the state is saved
 JOB_MAX = 30    # minutes on one job before its builder is told to join what works (the user, 2026-12-22: a round is under an hour)
@@ -1873,6 +1925,8 @@ def _finish(x, pid, i, a):
             same = _needless(root, x['real'], [os.path.relpath(q, root) for q in _walk(x['turns'][i]['files'])])
             if same:
                 return f"these files of the test copy are the same as the original: {_some(same)}. Delete them there: only changed files are kept"
+            if x.get('disk'):
+                x['disk']['joined'] = max(x['disk']['joined'], _size(x['joined']))
             changed, lost, added = _compare(x, i)
             if lost and not dropped:
                 return ('your join took out lines that other jobs had put there since your work copy was made. Put them back, or say why they go with --dropped "<why>":\n'
@@ -1896,6 +1950,8 @@ def _finish(x, pid, i, a):
         it['stage'] = 'split' if new and s == 'scout' else 'done'
         if s == 'build' and (mine or nothing) and not owner and os.path.isdir(_work(x, i)):
             DROP.append(_work(x, i))
+            if x.get('disk'):
+                x['disk']['work'] += _size(_work(x, i))
         if full > 1 and got.isdigit():
             it['count'] = int(got)
         if later:
@@ -2546,6 +2602,14 @@ def cli(a):
         except (OSError, ValueError) as e:
             print(f'{a[0].upper()} REFUSED: {a[1]} could not be read: {e}')
             return 1
+    if a[:1] == ['disk']:
+        if a[1:] and not a[1].startswith('--'):
+            if not re.fullmatch(r'\d{1,5}', a[1]):
+                print('DISK REFUSED: disk <whole number of GB>')
+                return 1
+            _dump('own.json', {**_load('own.json'), 'disk_gb': int(a[1])})
+        print(f"A round starts only with {_load('own.json').get('disk_gb', DISK_GB)} GB free on the drive of its test copy.")
+        return 0
     if a[:1] == ['audits']:
         if a[1:2] in (['on'], ['off']):
             _dump('own.json', {**_load('own.json'), 'audits': a[1] == 'on'})

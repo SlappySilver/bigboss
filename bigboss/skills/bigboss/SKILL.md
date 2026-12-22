@@ -74,7 +74,8 @@ Run `G check plan.json` and fix what it refuses.
 **STEP 4, THE BOX.** Send the chart it printed, then put up the box it printed. Any wish for a change, however worded: edit
 the plan, `check`, chart, box again. Nothing launches before the tick, not even a scout.
 
-**STEP 5, THE START.** `G go plan.json`, then `G round start --name <round>`. It names the first scouts.
+**STEP 5, THE START.** `G go plan.json`, then `G round start --name <round>`. It names the first scouts. Too little free space on the drive
+is refused: tell the user. `G disk <GB>` changes the limit, only on their word.
 
 **STEP 6, THE ROUND.** The helpers run it: each takes a job, does it, hands it on and gets the next one. You only bring people:
 1. LAUNCH NOW: launch everybody it names in one message. The Agent call's `description` is the name, `model` and `effort` are
