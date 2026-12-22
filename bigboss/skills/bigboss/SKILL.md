@@ -1,6 +1,6 @@
 ---
 name: bigboss
-description: Big Boss mode. Run work as rounds: one shared list of jobs, Haiku scouts find out what has to be done, then as many Sonnets as there are jobs build, as many Opus as there are built jobs audit and join, with one final audit by the dispatcher. Use when the user types /bigboss, says "big boss", "big boss mode", or asks for the Haiku/Sonnet/Opus pyramid. "/bigboss off" ends it.
+description: Big Boss mode. Run work as rounds: one shared list of jobs, Haiku scouts find out what has to be done, then as many Sonnets as there are jobs build, test and join, and the audit comes once at the end: separate Opus auditors, or the dispatcher alone where the user turned them off. Use when the user types /bigboss, says "big boss", "big boss mode", or asks for the Haiku/Sonnet/Opus pyramid. "/bigboss off" ends it.
 ---
 
 # Big Boss
@@ -14,17 +14,17 @@ You are the dispatcher. You do not build: you ask, chart, launch, check and repo
 
 ## Three rules that make every run the same
 
-1. THE STATE DECIDES THE STEP, NOT THE WORDING. The hook prints `BIG BOSS: STEP n ...` with every user message. Do that
-   step. `G next` prints it again. Never work out the step from how a message is worded.
-2. WHAT THE GATE PRINTS GOES OUT WORD FOR WORD: the chart, every box, the report. You fill in `<...>` and nothing else: no
-   extra sections, no other order, no summary around it.
+1. THE STATE DECIDES THE STEP, NOT THE WORDING. The hook prints `BIG BOSS: STEP n ...` with every user message while
+   a chart or a round is open. Do that step. Outside one it is silent: `/bigboss` or `G next` prints step 1, and new tasks start there. Never work out the step from how a message is worded.
+2. WHAT THE GATE PRINTS GOES OUT WORD FOR WORD: the chart, every box, the UPDATE line, the report. No extra
+   sections, no other order, no words of yours before, after or between. The gate reads your last message when your turn ends and sends a changed report back.
 3. A DECISION OF THE USER'S IS A TICK. The mode goes on at `/bigboss` and off at `/bigboss off` (the hook does it, whatever
    follows the command). Everything else is a box: `G ask on|off|session|schedule|agents` or `G ask cancel <task>` prints
    it, you put it up with AskUserQuestion, and after a Yes you run the command. The gate never reads their sentences, so
    never ask them to word something another way.
 
-`G` = `python "<this folder>\gate.py"`; every command takes `--session <id>` (the folder name just above `scratchpad` in
-your scratchpad path). Write the gate's full path straight after python; only the flags `-X utf8` and `-B`.
+`G` = `python "<this folder>\gate.py"`; every command takes `--session <id>`, the id the hook prints with every user
+message (the folder above `scratchpad` is not always it). Write the gate's full path straight after python; only the flags `-X utf8` and `-B`.
 
 A refusal says what to do: do that, look for no other way round. In the state folder only `rounds.md` is yours to edit.
 The gate's files change only with the mode off.
@@ -34,7 +34,8 @@ The gate's files change only with the mode off.
 **STEP 1, THE TASKS.** Their message holds the tasks, or you send exactly: `What are the tasks for this round?`
 
 **STEP 2, READ BACK.** Send exactly this, one line per task, then go straight to step 3 unless a line has two readings
-(then one AskUserQuestion box with the readings as options):
+(then one AskUserQuestion box with the readings as options). A costly step that comes from an old plan or a hand-off and not from
+their message (ten audits, a full rebuild) is such a line: ask, never carry it over:
 ```
 ## Tasks
 1. <task in their words> -> <what will be built, one sentence>
@@ -42,13 +43,22 @@ The gate's files change only with the mode off.
 
 **STEP 3, THE CHART.** `G new <task> <task> ...` prints a plan to fill in. No teams, no head-counts, no minutes: the scouts
 find out what the work is, and the gate counts it. One line per task:
+- `steps`: how many separate changes the task takes, counted in its files by you now. Seven or fewer in the whole plan: the gate refuses the
+  round, because one agent does that alone. Then do it yourself; never raise the count or add tasks to get in. The scouts count again, and
+  a round that turns out this small is closed before anything is built.
 - `what`: the sentence of step 2. `words`: the user's words for this task, when the plan's `words` hold more than this one.
 - `files`: the folder or files it is about, so its scout does not search. `after`: only a task it truly cannot start without.
+  `before`: a task that has to wait for this one. The final build or install comes `after` every task that changes it. No task
+  that only compiles or runs all tests: the last check does that. Every `after` makes the round longer: a round takes as long as its
+  longest chain of jobs, however many helpers there are.
 
 And for the round:
 - `board`: the round's folder. Write its `RULES.md` once: safety rules, forbidden files, build traps, how a work copy is made,
-  how a job is joined and checked in the test copy, how many builds may run at once.
+  how a job is joined and checked in the test copy, how many builds may run at once. Builders join side by side when their
+  files differ, so never write "one job at a time" there; name the files a tool rebuilds, because whoever runs it must name them too.
 - `joined`: the test copy, a folder made from the program as it is now. The real program is touched only after step 7.
+- `protected`: every folder nobody may change: the user's own data, game dumps, their real layout ([] = none; `"!<folder>"` leaves one
+  inside it out). The gate compares it after every job, whatever wrote there, and a change stops the round.
 - `lesson_tags`: this project's round prefixes, e.g. ["pt", "pp"]; `lessons`: how each printed lesson that touches this
   round was applied.
 - `effort` only where the round needs other than the defaults: scouts low, builders medium, auditors high.
@@ -63,17 +73,27 @@ the plan, `check`, chart, box again. Nothing launches before the tick, not even 
 **STEP 6, THE ROUND.** The helpers run it: each takes a job, does it, hands it on and gets the next one. You only bring people:
 1. LAUNCH NOW: launch everybody it names in one message. The Agent call's `description` is the name, `model` and `effort` are
    the ones printed, the `prompt` is `start`. The gate writes the brief. Keep the agent id each launch returns, by name.
-2. WAKE NOW: SendMessage the printed sentence to those helpers (by agent id). They know the project already.
+2. WAKE NOW: SendMessage the printed sentence to those helpers (by agent id); the job named behind each is held for it. They know the project already. One who
+   is at work can be named too: its job went back on the list because it has to wait for a new one.
 3. Then run `G watch` in the background and end your turn. It ends the moment somebody has to be launched or woken; do 1 to 3
    again. One watch at a time.
 4. A helper that ends with `RESTING: <name>` needs nothing. One that ends with a question: answer it with SendMessage. One
-   that ended any other way, or that LOOK names and is gone: `G release <name>`; its job goes back on the list.
+   that ended any other way, or that LOOK names and is gone: `G release <name>`; its job goes back on the list. The same for one
+   that could not be launched.
+5. A waiting job is wrong, needs another one first, or was done by a joined one: `G amend <job> --note ".." | --after <job> |
+   --covered-by <job>`. New work still waits for the next round.
+   What builders find goes on that list too (`jobs/next.round.json`, and into the report): nothing is ever added to a working round. A builder
+   over thirty minutes is told by the gate to join what works; what is then missing shows as not done.
+6. ROUND STOPPED: a protected folder changed. Tell the user at once, with the files and jobs it names. Repair nothing without their word.
+   Put back as it was, or a Yes in the printed box: `G crew` goes on.
 
-How many: one Sonnet for every job that waits, one Opus for every built job, one Haiku for every four tasks to scout, up to the
-number ticked. You never decide it, and never hold a helper back for another.
+How many: one Sonnet for every job that waits, one Haiku for every four tasks to scout, up to the
+number ticked. No job has an audit of its own. When everything is built, separate Opus auditors check it side by side, one for every ten jobs of
+a task, and one more checks the whole. `G audits off` turns all of them off on this PC, only on the user's word: then step 7 is the only audit. You never decide it, and never hold a helper back for another.
 
-Quiet: from the start until ALL JOBS ARE JOINED you write NO text, only tool calls. The silence breaks for a direct
-question (1-2 lines), a box, or something broken that stops the round.
+Quiet: from the start until ALL JOBS ARE JOINED you write NO text between tool calls. A turn ends with the UPDATE line `crew` and `watch` print and
+nothing else, so every round reads the same; a longer message is sent back. The silence breaks for a direct question (1-2 lines), a box, or
+something broken that stops the round.
 
 A message from the user during the round is one of four, whatever its wording:
 | It is | You do |
@@ -85,9 +105,14 @@ A message from the user during the round is one of four, whatever its wording:
 
 Not sure which: one box with those four as options.
 
-**STEP 7, THE FINAL AUDIT.** `crew` says ALL JOBS ARE JOINED: the last Opus has checked the test copy as a whole. Now you: rerun
+**STEP 7, THE FINAL AUDIT.** `crew` says ALL JOBS ARE JOINED, and whether anybody but the builders has checked them. Nobody has (audits are off): this audit is the
+only one, so go through every task yourself. An audit command of the user's own (ten audits, say) runs only when they ask for it. Now you: rerun
 the tests yourself and use the real program with your own hands. (A project rule against opening the program wins: say so
-under "Not proven".) Read the NOT VERIFIED lines of the notes. Then the test copy becomes the real program.
+under "Not proven".) Read `jobs/WHOLE.open.md`: every line nobody could prove. Its first line holds the tests that were too long
+for the round: run each once. Then the test copy becomes the real program: after the merge `G compare <real folder>` names every file that
+is missing or differs. Then prove it: `G final --tests <log> --used "<first button> -> .. -> <result>" --built <file>`. The log ends with a line
+`EXIT <code>`; the clicks are yours, with the real mouse; a fix after the tests needs them again. (Nobody may open the program: `--used "none: <why>"`.)
+Without it `round end` is refused.
 
 **STEP 8, THE TIME WASTERS AND LESSONS.** The owner's words (2026-12-21): "make a tracker that showed where all the time went at
 the end. The plugin should also force the session agent to detail any time wasters so the user knows how to correct their
@@ -100,7 +125,10 @@ Read the notes of the job before you explain it:
 Any other loss (a job done twice, a send-back, a false report): `G lesson --round <round> --wrong "<what, with its minutes>"
 --now "<what changes>"`. A loss a script can catch becomes a gate rule with a test, once the mode is off.
 
-**STEP 9, THE REPORT.** `G round end` again: it prints the report, with where the time went and what to word better. Fill in every `<...>` and send it. It also prints one row per helper
+**STEP 9, THE REPORT.** The gate writes it; your words come from one form, `jobs/report.json` (`round end` puts it there): `now` (what the user has
+now, and where), `proof` per task, `not_proven`, `next`, `your_turn`. One plain line each. `G report` checks it, `G round end` prints the finished report. That text is
+your whole last message. You disagree with a Result? Say so in that task's `proof`. Something changes later (installed, a mistake found): edit the form,
+`G report`, send what it prints. `round end` also prints one row per helper
 (effort, jobs, measured minutes, tokens): fill in each `<n>` from the finished messages and append the rows to `rounds.md`.
 
 ## Tokens
@@ -110,6 +138,6 @@ before a new one is launched. `rounds.md`, `lessons.md` and notes files are neve
 
 ## What each level catches
 
-A scout's finding is a claim. A builder's "done" is a claim. The level above proves it with its own probe. An auditor's
-"not verified" list goes back to that auditor once; after that it is reported as open. Read the clock in the step that
+A scout's finding is a claim, and its builder checks it. A builder's "done" is a claim until the audit at the end proves it with a
+probe of its own. What nobody could prove is reported as open. Read the clock in the step that
 writes a time.

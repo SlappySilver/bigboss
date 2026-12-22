@@ -25,8 +25,14 @@ atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in (tmp, os.
 WIN = os.name == 'nt'   # some cases are about Windows spellings of a path: they are skipped elsewhere
 
 
-def run(*args, stdin=None):
+def run(*args, stdin=None, words=True):
     r = subprocess.run([sys.executable, *(() if args else ('-I', '-S')), GATE, *args], input=stdin, capture_output=True, text=True)
+    m = words and re.search(r'the report needs your words in (.*?report\.json): ', r.stdout)
+    if m and args[:2] == ('round', 'end'):   # the dispatcher's words, for every test that is about something else
+        d = json.load(open(m[1], encoding='utf-8'))
+        d.update(now='It is built.', proof=dict.fromkeys(re.search(r'exactly these: (.*?)\. Plain', r.stdout)[1].split(', ') if 'exactly these' in r.stdout else d['proof'], 'seen'))
+        json.dump(d, open(m[1], 'w', encoding='utf-8'))
+        return run(*args, words=words)
     return r.returncode, r.stdout + r.stderr
 
 
@@ -80,6 +86,13 @@ def lock(name):
     run('round', 'start', '--name', name, '--session', S)
 
 
+def guarded(name, cond, out=''):
+    """The gate guards the Python its hook runs, in the user's folder. One elsewhere needs admin rights: nothing to guard, so nothing to test."""
+    if os.path.normcase(sys.base_prefix).startswith(os.path.normcase(os.path.expanduser('~'))):
+        return ok(name, cond, out)
+    print(f'skip {name}: this is {sys.base_prefix}; run the test with the Python the hook in settings.json names')
+
+
 def ok(name, cond, out=''):
     print(('ok   ' if cond else 'FAIL ') + name)
     if not cond:
@@ -90,8 +103,10 @@ def ok(name, cond, out=''):
 BOARD = tempfile.mkdtemp(prefix='bb-test-board-')
 atexit.register(lambda: shutil.rmtree(BOARD, ignore_errors=True))
 open(os.path.join(BOARD, 'RULES.md'), 'w').write('no pushes')
-def plan(tasks=None, name='plan.json', **over):
-    d = {'task': 'menus', 'words': 'build x', 'board': BOARD, 'joined': JOINED, 'tasks': tasks or [{'id': 'T', 'what': 'x is built'}], **over}
+def plan(tasks=None, name='plan.json', sized=True, **over):
+    d = {'task': 'menus', 'words': 'build x', 'board': BOARD, 'joined': JOINED, 'protected': [], 'tasks': tasks or [{'id': 'T', 'what': 'x is built'}], **over}
+    if sized and isinstance(d['tasks'], list):
+        d['tasks'] = [{'steps': 9, **t} if isinstance(t, dict) else t for t in d['tasks']]
     p = os.path.join(tmp, name)
     json.dump(d, open(p, 'w', encoding='utf8'))
     return p
@@ -150,12 +165,19 @@ def hand_on(pid, sid=S, jobs=None):
     i = x['men'][pid]['item']
     stage = x['items'][i]['stage']
     note(i, stage, [] if stage == 'scout' and jobs is None else jobs)
-    if stage == 'audit' and i != 'WHOLE':
-        run('join', pid, i, '--session', sid)
+    if stage == 'build':
+        run('join', pid, i, f'{i}.c', '--session', sid)
     return done(pid, i, sid)
 
 
-def finish(sid=S):
+def prove(sid=S):
+    """The final audit, as the dispatcher proves it."""
+    p = os.path.join(BOARD, 'tests.log')
+    open(p, 'w').write('all passed\nEXIT 0\n')
+    return run('final', '--tests', p, '--used', 'Start -> Menu -> it is blue', '--no-build', 'a test', '--session', sid)
+
+
+def finish(sid=S, prove=True):
     """Everybody works until nothing is left: (the most helpers at work at once, the order jobs were joined in, the last word)."""
     most, order, o = 0, [], ''
     for _ in range(400):
@@ -172,11 +194,13 @@ def finish(sid=S):
             x = state(sid)
             i = x['men'][p].get('item')
             if i:
-                order += [i] if x['items'][i]['stage'] == 'audit' else []
+                order += [i] if x['items'][i]['stage'] in ('build', 'audit') else []
                 c, o2 = hand_on(p, sid)
                 assert c == 0, o2
             else:
                 run('take', p, '--session', sid)
+    if prove:
+        globals()['prove'](sid)
     return most, order, o
 
 
@@ -191,7 +215,7 @@ atexit.register(lambda: shutil.rmtree(JOINED, ignore_errors=True))
 
 
 def T(*ids, **kw):
-    return [{'id': i, 'what': f'{i} is built', **kw} for i in ids]
+    return [{'id': i, 'what': f'{i} is built', 'items': 1, 'screen': False, **kw} for i in ids]
 
 
 home = tempfile.mkdtemp(prefix='bb-test-home-')   # a stand-in home folder: the default state folder, never the real one
@@ -347,42 +371,31 @@ ok('the task that waits for A is scouted meanwhile: a look needs nobody', 'JOB C
 c, o = hand_on('Haiku-1', jobs=T('C1'))
 ok('nothing left to scout: the scout rests', c == 0 and 'RESTING: Haiku-1' in o, o)
 o = crew()
-ok('a task that is already done goes straight to one Opus; C1 still waits for all of A', named(o) == [('Opus-1', 'opus')], o)
-got = go_all()
-ok('the Opus is told to prove "already done"', 'JOB B\n' in got['Opus-1'] and 'ALREADY DONE' in got['Opus-1'], str(got))
-c, o = hand_on('Sonnet-1')
-x = state()
-ok('a built job is not over before its audit: what needs it does not start', 'REST' in o and x['items']['A1']['stage'] == 'audit', o)
-got = go_all()
-ok("a second Opus is added for the second job to audit, and reads the builder's notes",
-   list(got) == ['Opus-2'] and 'JOB A1 ' in got['Opus-2'] and 'A1.build.md' in got['Opus-2'], str(got))
+ok('a task that is already done is over; C1 still waits for all of A, and no Opus is launched while there is something to build', not named(o) and state()['items']['B']['stage'] == 'done', o)
 
-# ---- joining: one at a time, and no job counts as done before it
-note('A1', 'audit')
-c, o = done('Opus-2', 'A1')
-ok('an audited job that was not joined is not done', c == 1 and 'not joined yet' in o, o)
-c, o = run('join', 'Opus-1', 'B', '--session', S)
+# ---- joining: the builder does it, one at a time for the same file, and no job counts as done before it
+note('A1', 'build')
+c, o = done('Sonnet-1', 'A1')
+ok('a built job that was not joined is not done', c == 1 and 'not joined yet' in o, o)
+c, o = run('join', 'Sonnet-2', 'A2', 'x.c', '--session', S)
 ok('the test copy is free: join at once', c == 0 and 'YOURS' in o and JOINED.replace(chr(92), '/') in o, o)
-second = subprocess.Popen([sys.executable, GATE, 'join', 'Opus-2', 'A1', '--session', S], stdout=subprocess.PIPE, text=True)
+second = subprocess.Popen([sys.executable, GATE, 'join', 'Sonnet-1', 'A1', 'x.c', '--session', S], stdout=subprocess.PIPE, text=True)
 time.sleep(3)
 waits = second.poll() is None
-note('B', 'audit')
-done('Opus-1', 'B')
+note('A2', 'build')
+c, o = done('Sonnet-2', 'A2')
 out = second.communicate(timeout=30)[0]
-ok('a second auditor waits for its turn and gets it the moment the first is done', waits and 'YOURS' in out, f'{waits} {out}')
-c, o = done('Opus-2', 'A1')
-o2 = crew()
-ok('the Sonnet that rested is woken for the job that waited, no new one is launched', 'REST' in o and 'WAKE NOW' in o2 and 'Sonnet-1' in o2.split('WAKE NOW')[1] and not named(o2), o + o2)
-c, o = run('take', 'Sonnet-1', '--session', S)
-ok('and it takes that job', 'JOB A4 ' in o, o)
-c, o = hand_on('Sonnet-2', jobs=T('A5'))
-ok('more work a builder finds goes on the list, and whoever is free takes it', 'JOB A5 ' in o, o)
-o = crew()
-ok('the built job wakes a resting Opus instead of adding one', 'Opus-' in o.split('WAKE NOW')[-1] and 'WAKE NOW' in o and not named(o), o)
+ok('a second builder of the same file waits for its turn and gets it the moment the first is done', waits and 'YOURS' in out, f'{waits} {out}')
+c, o2 = done('Sonnet-1', 'A1')
+ok('nothing is ready: one rests, and the job that waited is taken the moment what it rests on is joined', 'REST' in o and 'JOB A4 ' in o2, o + o2)
+note('A3', 'build', T('A5'))
+run('join', 'Sonnet-3', 'A3', 'y.c', '--session', S)
+c, o = done('Sonnet-3', 'A3')
+ok('more work a builder finds is written down for the next round, not added to this one', c == 0 and 'FOR THE NEXT ROUND: A5' in o and 'A5' not in state()['items'], o)
 
 # ---- to the end
 c, o = run('round', 'end', '--session', S)
-ok('round end with unfinished jobs: refused, and they are named', c == 1 and 'unfinished' in o and 'A3' in o, o)
+ok('round end with unfinished jobs: refused, and they are named', c == 1 and 'unfinished' in o and 'A4' in o, o)
 c, o = run('check', plan(T('new'), name='n.json', lessons='x'), '--session', S)
 ok('a new task in a working round: refused', c == 1 and 'working' in o, o)
 c, o = call('SendMessage', to='a42ffe4279815cf3d', message='Work is waiting: run your take command.')
@@ -391,8 +404,10 @@ most, order, o = finish()
 x = state()
 ok('the round runs to the end by itself; the last job is the test copy as a whole', 'ALL JOBS ARE JOINED' in o and order[-1:] == ['WHOLE']
    and all(it['stage'] in ('done', 'split') for it in x['items'].values()), o + str(order))
+ok('the audits come when everything is built: one per task, by an Opus, and then the whole', order[-4:-1] == ['A-audit', 'B-audit', 'C-audit'] and x['items']['A-audit']['of'] == ['A1', 'A2', 'A3', 'A4']
+   and x['items']['B-audit']['of'] == ['B'] and all(x['items'][k]['log'][0]['by'].startswith('Opus') for k in order[-4:]), str(order))
 ok('what waits is joined after what it waits for', 'C1' in order and order.index('C1') > order.index('A4'), str(order))
-ok('every job went through its levels', [l['by'][:4] for l in x['items']['A2']['log']] == ['Sonn', 'Opus'] and [l['by'][:4] for l in x['items']['A']['log']] == ['Haik'], str(x['items']['A2']))
+ok('every job went through its levels', [l['by'][:4] for l in x['items']['A2']['log']] == ['Sonn'] and [l['by'][:4] for l in x['items']['A']['log']] == ['Haik'], str(x['items']['A2']))
 c, o = run('round', 'end', '--session', S)
 run('lesson', '--round', 'other-round', '--wrong', 'x', '--now', 'y')
 c2, o2 = run('round', 'end', '--session', S)
@@ -401,7 +416,7 @@ c, o = run('lesson', '--round', 'r1', '--wrong', '', '--now', 'x')
 ok('a lesson without what went wrong: refused', c == 1, o)
 run('lesson', '--round', 'r1', '--wrong', 'started before the yes', '--now', 'wait for the reply')
 c, o = run('round', 'end', '--session', S)
-ok('round end prints the report and the ledger rows', c == 0 and '## Round r1: report' in o and '| A | joined and audited | 5 |' in o and '| C | joined and audited | 1 |' in o
+ok('round end prints the report and the ledger rows', c == 0 and '## Round r1: report' in o and '| A | done | 5 |' in o and '| C | done | 2 |' in o and '**Separate audits:** 4 at the end, by Opus.' in o
    and '- started before the yes -> wait for the reply' in o and '| r1 | Sonnet-1 | medium | A1, A4' in o, o)
 times = json.load(open(os.path.join(ST, 'times.json')))
 ok('the minutes per job were measured for every level', all(times.get(m) for m in ('haiku', 'sonnet', 'opus')), str(times))
@@ -431,16 +446,13 @@ for k in (1, 2, 3):
 o = crew()
 ok('twelve jobs wait and the box allows 4 at once: only the free place is filled', '12 to build' in o and ' 4 at work' in o, o)
 most, order, o = finish()
-ok('never more at once than ticked, and all of it gets done', most == 4 and 'ALL JOBS ARE JOINED' in o and len(order) == 12 + 6 + 1, f'{most} {len(order)} {o}')
+ok('never more at once than ticked, and all of it gets done', most == 4 and 'ALL JOBS ARE JOINED' in o and len(order) == 12 + 9 + 1, f'{most} {len(order)} {o}')
 unlock()
 start(T(*'ABCDEFGH'), name='r2b')
 go_all()
 hand_on('Haiku-1', jobs=T(*(f'q{n}' for n in range(30))))
 o = crew()
 ok('thirty jobs wait: the builders fill every place the app allows', len(named(o)) == 16 and ' 18 at work' in o, o)
-go_all()
-c, o = hand_on('Sonnet-1')
-ok('every place is taken and a built job waits: the builder makes room for an auditor', 'REST' in o and named(crew()) == [('Opus-1', 'opus')], o)
 unlock()
 
 # ---- the time left comes from measured jobs only
@@ -450,7 +462,7 @@ go_all()
 json.dump({'haiku': [2], 'sonnet': [10, 10], 'opus': [20]}, open(os.path.join(ST, 'times.json'), 'w'))
 hand_on('Haiku-1', jobs=T('b1', 'b2', 'b3'))
 o = crew()
-ok('three jobs of 10 + 20 measured minutes on two places: about 60 minutes left', 'ABOUT 60 MIN LEFT' in o, o)
+ok('three jobs of 10 measured minutes on two places: about 20 minutes left, and the audits are named', 'ABOUT 20 MIN LEFT' in o and 'the audits at the end come on top' in o, o)
 
 # ---- a helper that is gone, a job that cannot be done, a cancel
 go_all()
@@ -479,7 +491,7 @@ c, o = run('cancel', 'zz', '--session', S)
 ok('cancel of a name that is no task or job: refused', c == 1 and 'no task' in o, o)
 most, order, o = finish()
 c, o2 = run('round', 'end', '--session', S, '--nothing-lost', 'test')
-ok('the rest is finished, and the report says what is not done', c == 0 and 'b3' not in order and 'not done: build: the shader needs a tool we lack' in o2, o + o2)
+ok('the rest is finished, and the report says what is not done', c == 0 and 'b3' not in order and 'not done: b2' in o2 and '- b2 (not done): the shader needs a tool we lack' in o2, str((c, order)) + o2.split('## Round')[-1][:560])
 start(T('A', 'B'), name='r4')
 go_all()
 tick(cancel_q('A'))
@@ -495,7 +507,7 @@ ok("the plan's own name cancels everything, and the round can end", c == 0 and c
 start(T(*(f't{k}' for k in range(8))), name='r5')
 go_all()
 for k in (1, 2):
-    hand_on(f'Haiku-{k}', jobs=T(*(f'm{k}{n}' for n in range(5))))
+    hand_on(f'Haiku-{k}', jobs=T(*(f'm{k}{n}' for n in range(5))) + (T('x1', 'x2', after=['m10']) if k == 1 else []))
 ts = [threading.Thread(target=launch, args=(p, m)) for p, m in named(crew())]
 [t.start() for t in ts]
 [t.join() for t in ts]
@@ -512,9 +524,9 @@ ok('a lock file left by a killed process does not block the next command', 'at w
 w = subprocess.Popen([sys.executable, GATE, 'watch', '--session', S], stdout=subprocess.PIPE, text=True)
 time.sleep(3)
 quiet = w.poll() is None
-hand_on(next(p for p, h in state()['men'].items() if h['model'] == 'sonnet'))
+hand_on(next(p for p, h in state()['men'].items() if h.get('item') == 'm10'))
 out = w.communicate(timeout=60)[0]
-ok('watch keeps still while everybody works and speaks up when somebody is needed', quiet and named(out) == [('Opus-1', 'opus')], f'{quiet} {out}')
+ok('watch keeps still while everybody works and speaks up when somebody is needed', quiet and named(out) == [('Sonnet-11', 'sonnet')], f'{quiet} {out}')
 
 
 def later(change):
@@ -525,15 +537,15 @@ def later(change):
 
 
 later(lambda x: x.update(time=x['time'] - 7 * 3600))
-c, o = launch('Opus-1', 'opus')
+c, o = launch('Sonnet-11', 'sonnet')
 crew()
-c2, o2 = launch('Opus-1', 'opus')
+c2, o2 = launch('Sonnet-11', 'sonnet')
 ok('a round nobody reported on for seven hours: no launch until `crew` brings it back', c == 2 and c2 == 0, o + o2)
 p = next(p for p, h in state()['men'].items() if h.get('item'))
 later(lambda x: x['men'][p].update(t=x['men'][p]['t'] - 3600))
-later(lambda x: x['men']['Opus-1'].update(t=x['men']['Opus-1']['t'] - 400))
+later(lambda x: x['men']['Sonnet-11'].update(t=x['men']['Sonnet-11']['t'] - 400))
 o, o2 = crew(), crew()
-ok('a helper an hour on one job, or silent since its launch: the dispatcher is told once to look', f'LOOK: {p} has had' in o and 'LOOK: Opus-1 has had no job' in o and 'LOOK' not in o2, o + o2)
+ok('a helper an hour on one job, or silent since its launch: the dispatcher is told once to look', f'LOOK: {p} has had' in o and 'LOOK: Sonnet-11 has had no job' in o and 'LOOK' not in o2, o + o2)
 unlock()
 c, o = run('take', p, '--session', S)
 ok('no round working: no job is handed out', c == 1, o)
@@ -561,7 +573,7 @@ c2, o2 = run('go', Q2, '--session', 'bx')
 ok('two charts and then one box: the go counts for one of them', c == 0 and c2 == 1 and 'GO REFUSED' in o2, o + o2)
 run('round', 'start', '--name', 'rbx', '--session', 'bx')
 go_all('bx')
-hand_on('Haiku-1', 'bx', [{'id': i, 'what': 'x', 'files': [i], 'after': [], 'steps': 1} for i in ('qa', 'qb')])
+hand_on('Haiku-1', 'bx', [{'id': i, 'what': 'x', 'files': [i], 'after': [], 'steps': 5, 'items': 1, 'screen': False} for i in ('qa', 'qb')])
 tick(cancel_q('qb'), 'Yes', 'bx')
 c, o = run('cancel', 'qb', '--session', 'bx')
 o2 = crew('bx')
@@ -598,11 +610,11 @@ x = [p for p in st['plans'] if p['session'] == 'tt'][-1]
 end = time.time()
 at = lambda m: end - (60 - m) * 60
 for i, stage, by, t0_, t1_, ready, line in (
-        ('A', 'scout', 'Haiku-1', 1, 3, 0, 0), ('B', 'scout', 'Haiku-1', 3, 4, 3, 0), ('B', 'audit', None, 4, 6, 4, 0),
-        ('a1', 'build', None, 10, 14, 3, 0), ('a1', 'audit', None, 14, 18, 14, 0), ('a2', 'build', None, 10, 14, 3, 0), ('a2', 'audit', None, 14, 18, 14, 0),
-        ('a3', 'build', None, 10, 40, 3, 0), ('a3', 'audit', None, 40, 50, 40, 5), ('WHOLE', 'audit', None, 50, 55, 50, 0)):
+        ('A', 'scout', 'Haiku-1', 1, 3, 0, 0), ('B', 'scout', 'Haiku-1', 3, 4, 3, 0),
+        ('a1', 'build', None, 10, 14, 3, 0), ('a2', 'build', None, 10, 14, 3, 0), ('a3', 'build', None, 10, 45, 3, 5),
+        ('A-audit', 'audit', None, 45, 50, 45, 0), ('B-audit', 'audit', None, 45, 47, 45, 0), ('WHOLE', 'audit', None, 50, 55, 50, 0)):
     l = next(l for l in x['items'][i]['log'] if l['stage'] == stage)
-    l.update(t0=at(t0_), t1=at(t1_), ready=at(ready), line=line * 60, min=t1_ - t0_)
+    l.update(t0=at(t0_), t1=at(t1_), ready=at(ready), line=line * 60, min=t1_ - t0_ - line)
 json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
 r = json.load(open(os.path.join(ST, 'round.json')))
 r['started']['tt'] = at(0)
@@ -614,7 +626,7 @@ wl = {l.split(': ', 1)[0]: l for l in o.splitlines() if re.match(r'W\d: ', l)}
 ok('round end: refused until every time waster is explained, "nothing lost" or not', c == 1 and 'ROUND END REFUSED' in o and len(wl) == 6, o)
 ok('the biggest first: the job that took far longer than the others, with its minutes', 'W1' in wl and 'a3 took 30 min to build, the others 4.0 on average' in wl['W1'] and '26 min' in wl['W1'], o)
 ok('measured too: a late launch, the line at the test copy, a slow command, a task that was done already',
-   all(w in o for w in ('7.0 min of the round: waiting: a helper was not launched', '5.0 min of the round: waiting for a turn', 'the command `make everything` ran 1 times',
+   all(w in o for w in ('7.0 min of the round: waiting: a helper was not launched', '5.0 min of helper time: waiting for a turn', 'the command `make everything` ran 1 times',
                         'B was already done before the round')), o)
 ok('a helper that waits for its turn to join is not a slow command', ' join Opus' not in o, o)
 c, o = run('waste', 'W1', '--cause', 'weather', '--why', 'x', '--now', 'y', '--session', 'tt')
@@ -632,13 +644,13 @@ ok('some explained, some not: still refused, only the open ones are asked', c ==
 for n in (3, 4, 5, 6):
     run('waste', f'W{n}', '--cause', 'plan', '--why', f'reason {n}', '--now', f'change {n}', '--session', 'tt')
 c, o = run('round', 'end', '--session', 'tt')
-ok('all explained: the round ends, and the explanations count as its lessons', c == 0 and '## Round tt: report' in o and '- nothing else' in o, o)
+ok('all explained: the round ends, and the explanations count as its lessons', c == 0 and '## Round tt: report' in o and '**What else went wrong, and what changes:** none.' in o, o)
 table = {m[0]: float(m[1]) for m in re.findall(r'^\| ([^|]+) \| ([\d.]+) \| \d+% \|$', o, re.M)}
 ok('where the time went: every part measured, and they add up to the 60 minutes',
-   abs(sum(table.values()) - 60) < 1 and table.get('building') == 30 and table.get('scouting') == 2 and table.get('auditing and joining') == 5
+   abs(sum(table.values()) - 60) < 1 and table.get('building') == 30 and table.get('scouting') == 2 and table.get('the audits at the end') == 5
    and table.get('waiting for a turn at the test copy') == 5 and table.get('waiting: a helper was not launched or woken yet') == 7
    and table.get('before the first helper worked') == 1 and table.get('the last check of the whole') == 5, str(table))
-ok('the longest chain is named', 'A scout 2.0 -> a3 build 30 -> a3 audit 10 -> WHOLE audit 5.0' in o, o)
+ok('the longest chain is named', 'A scout 2.0 -> a3 build 30 (+5.0 in line) -> A-audit audit 5.0 -> WHOLE audit 5.0' in o, o)
 ok('the user is told which words cost time, and how to say it better',
    'You wrote "Make the menus nice"' in o and 'Better: "make the menus look like the start screen"' in o and 'You wrote "must be blue"' in o, o)
 on('tq')
@@ -660,7 +672,7 @@ st = json.load(open(os.path.join(ST, 'stamp.json')))
 x = [p for p in st['plans'] if p['session'] == 'tr'][-1]
 end = time.time()
 i, j = sorted(('b1', 'b2'), key=lambda k: x['items'][k]['log'][-1]['t1'])
-spans = {('A', 'scout'): (0, 1, 0), (i, 'build'): (1, 5, 1), (i, 'audit'): (5, 7, 5), (j, 'build'): (7, 9, 1), (j, 'audit'): (9, 11, 9), ('WHOLE', 'audit'): (11, 12, 11)}
+spans = {('A', 'scout'): (0, 1, 0), (i, 'build'): (1, 5, 1), (j, 'build'): (5, 9, 1), ('A-audit', 'audit'): (9, 11, 9), ('WHOLE', 'audit'): (11, 12, 11)}
 for (k, stage), (t0_, t1_, ready) in spans.items():
     l = next(l for l in x['items'][k]['log'] if l['stage'] == stage)
     l.update(t0=end - (12 - t0_) * 60, t1=end - (12 - t1_) * 60, ready=end - (12 - ready) * 60, line=0, min=t1_ - t0_)
@@ -669,7 +681,7 @@ r = json.load(open(os.path.join(ST, 'round.json')))
 r['started']['tr'] = end - 720
 json.dump(r, open(os.path.join(ST, 'round.json'), 'w'))
 c, o = run('round', 'end', '--session', 'tr')
-ok('a wait while every ticked place was taken is told apart from a late launch', 'all 1 places were taken' in o and 'not launched' not in o, o)
+ok('a wait while every ticked place was taken is told apart from a late launch', 'every ticked place was taken' in o and 'not launched' not in o, o)
 ok('a helper that was gone: its lost minutes are named', '9.0 min of helper time: Sonnet-1 was gone' in o, o)
 unlock()
 
@@ -683,31 +695,27 @@ hand_on('Haiku-1', 'tl', T('c1'))
 split = state('tl')['items']['B']['log'][-1]['t1']
 time.sleep(1.2)
 got = go_all('tl')
-for p in list(got):
-    hand_on(p, 'tl')
-go_all('tl')
 x = state('tl')
 who = {h['item']: p for p, h in x['men'].items() if h.get('item')}
 first, second = who['a1'], who['b1']
-run('join', first, 'a1', '--session', 'tl')
-line = subprocess.Popen([sys.executable, GATE, 'join', second, 'b1', '--session', 'tl'], stdout=subprocess.PIPE, text=True)
+run('join', first, 'a1', 'x.c', '--session', 'tl')
+line = subprocess.Popen([sys.executable, GATE, 'join', second, 'b1', 'x.c', '--session', 'tl'], stdout=subprocess.PIPE, text=True)
 time.sleep(3)
-note('a1', 'audit')
+note('a1', 'build')
 done(first, 'a1', 'tl')
 line.communicate(timeout=30)
-note('b1', 'audit')
+note('b1', 'build')
 done(second, 'b1', 'tl')
 b1 = state('tl')['items']['b1']['log']
 ok('a new job waits from the moment its scout is done', abs(b1[0]['ready'] - split) < 1 and b1[0]['t0'] - b1[0]['ready'] > 1, f'{split} {b1}')
-ok('a built job waits from the moment its builder is done', b1[1]['ready'] == b1[0]['t1'], str(b1))
-ok('the time in line at the test copy is measured', b1[1]['line'] >= 1, str(b1))
+ok('the time in line at the test copy is measured', b1[0]['line'] >= 1, str(b1))
 go_all('tl')
 x = state('tl')
 c1 = next((p for p, h in x['men'].items() if h.get('item') == 'c1'), None)
 if not c1:
     c1 = next(p for p, h in x['men'].items() if h['model'] == 'sonnet' and h['state'] == 'woken')
     run('take', c1, '--session', 'tl')
-ok('a job that waited for another is ready the moment that one is done', state('tl')['men'][c1]['ready'] == b1[1]['t1'], str(state('tl')['men'][c1]))
+ok('a job that waited for another is ready the moment that one is done', state('tl')['men'][c1]['ready'] == b1[0]['t1'], str(state('tl')['men'][c1]))
 tick(cancel_q('c1'), 'Yes', 'tl')
 run('cancel', 'c1', '--session', 'tl')
 shift('tl', **{c1.replace('-', '_'): 12})
@@ -725,6 +733,750 @@ c2, o2 = run('round', 'end', '--session', 'tl')
 start(T('A'), sid='tl', name='tl2')
 ok("a new round starts with none of the last one's messages", c == c2 == 0 and 'tl' not in json.load(open(os.path.join(ST, 'said.json'))), o + o2)
 unlock()
+
+# ---- round om1 (2026-12-22): 1,218 of 1,798 audit minutes were spent in line for one turn
+def item(i, sid='tj'):
+    return state(sid)['items'][i]
+
+
+def holder(i, sid='tj'):
+    return item(i, sid).get('holder')
+
+
+def join(i, *files, wait=None, sid='tj'):
+    """One `join`: what it printed. wait: seconds until it is cut off (None = it is still in line, and its place is kept)."""
+    try:
+        r = subprocess.run([sys.executable, GATE, 'join', holder(i, sid), i, *files, '--session', sid], capture_output=True, text=True, timeout=wait or 30)
+        return r.stdout + r.stderr
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def builds(*jobs, sid='tj'):
+    """A round in which every one of these jobs has its builder."""
+    on(sid)
+    start(T('A'), sid=sid, name=sid)
+    go_all(sid)
+    hand_on('Haiku-1', sid, T(*jobs))
+    go_all(sid)
+
+
+builds('j1', 'j2', 'j3', 'j4', 'j5')
+os.makedirs(os.path.join(JOINED, 'src'), exist_ok=True)
+o = join('j1')
+ok('a join that names no file: refused', o and 'JOIN REFUSED' in o and 'name every file' in o, str(o))
+o, o2, o3 = join('j1', '../x.c'), join('j1', 'nowhere/x.c'), join('j1', 'src/*.c')
+ok('a file outside the test copy, in a folder it does not have, or a pattern: refused', all('is no place in the test copy' in str(q) for q in (o, o2, o3)), f'{o} {o2} {o3}')
+o, o2 = join('j1', 'src/a.c', 'b.c'), join('j2', 'src/c.c')
+ok('two jobs with different files join side by side', 'YOURS' in str(o) and 'YOURS' in str(o2) and 'j1' in str(o2), f'{o} {o2}')
+o = join('j3', os.path.join(JOINED, 'SRC' if WIN else 'src'), wait=3)
+ok('a folder that holds a file somebody has: it waits', o is None, str(o))
+o = join('j4', 'src/d.c', wait=3)
+ok('first come, first served: a later one does not pass the one in line for the same place', o is None, str(o))
+note('j5', 'build')
+c, o = done(holder('j5'), 'j5', 'tj', '--nothing', 'all there')
+ok('a job that changes nothing in the test copy waits for nobody', c == 0, str(o))
+o = join('j2', 'src/a.c')
+ok('who has files and wants one that is taken does not wait for it: no two wait for each other', 'JOIN REFUSED' in str(o) and 'new job' in str(o), str(o))
+o = join('j2', 'e.c')
+ok('a free one is added to what it has', 'YOURS' in str(o) and len(state('tj')['turns']['j2']['files']) == 2, str(state('tj')['turns']))
+for i in ('j1', 'j2'):
+    note(i, 'build')
+    done(holder(i), i, 'tj')
+o4, o3 = join('j4', 'src/d.c', wait=3), join('j3', 'src')
+ok('the place in line is kept between two calls: the first one goes first', o4 is None and 'YOURS' in str(o3), f'{o4} {o3}')
+note('j3', 'build')
+done(holder('j3'), 'j3', 'tj')
+ok('then the next one', 'YOURS' in str(join('j4', 'src/d.c')))
+ok('its whole wait counts, over all its calls', state('tj')['men'][holder('j4')]['line'] > 5, str(state('tj')['men'][holder('j4')]))
+unlock()
+builds('g1', 'g2', 'g3')
+join('g1', 'x.c')
+join('g2', 'x.c', 'y.c', wait=3)
+st = json.load(open(os.path.join(ST, 'stamp.json')))
+x = [p for p in st['plans'] if p['session'] == 'tj'][-1]
+x['men'][x['items']['g2']['holder']]['seen'] -= 120
+json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
+ok('one in line whose command was cut off long ago holds nobody up', 'YOURS' in str(join('g3', 'y.c', wait=8)))
+run('release', holder('g1'), '--session', 'tj')
+ok('a helper that is gone gives its files back', 'g1' not in state('tj')['turns'], str(state('tj')['turns']))
+unlock()
+
+# a new job that a held one has to wait for
+on('tb')
+start(T('A', 'B'), sid='tb', name='tb')
+go_all('tb')
+hand_on('Haiku-1', 'tb', T('program', 'part') + T('last', after=['program']))
+go_all('tb')
+p = holder('program', 'tb')
+note('B', 'scout', [{'id': 'fix', 'what': 'x', 'items': 1, 'screen': False, 'before': ['nobody']}])
+c, o = done('Haiku-1', 'B', 'tb')
+note('B', 'scout', [{'id': 'fix', 'what': 'x', 'items': 1, 'screen': False, 'after': ['last'], 'before': ['program']}])
+c2, o2 = done('Haiku-1', 'B', 'tb')
+note('B', 'scout', [{'id': 'fix', 'what': 'x', 'items': 1, 'screen': False, 'before': ['fix']}])
+c3, o3 = done('Haiku-1', 'B', 'tb')
+ok('before a job nobody knows, in a circle, or before itself: refused', c == c2 == c3 == 1 and 'not a job of the round' in o and 'circle' in o2 and 'fix and fix wait' in o3, o + o2 + o3)
+note('B', 'scout', [{'id': 'fix', 'what': 'x', 'items': 1, 'screen': False, 'before': ['program']}])
+c, o = done('Haiku-1', 'B', 'tb')
+ok('`done` says which new jobs it took', c == 0 and 'TAKEN ON THE LIST: fix' in o, o)
+o2 = crew('tb')
+ok('the held job goes back on the list and its helper is called', holder('program', 'tb') is None and 'WAKE NOW' in o2 and p in o2.split('WAKE NOW')[1], o2)
+c, o = done(p, 'program', 'tb')
+c2, o2 = run('take', p, '--session', 'tb')
+ok('what it hands on now is refused, and it gets no job that has to wait', c == 1 and 'take command' in o and 'JOB program' not in o2, o + o2)
+most, order, o = finish('tb')
+ok('the round still ends, the build after the job it had to wait for', 'ALL JOBS ARE JOINED' in o and order.index('fix') < order.index('program') < order.index('last'), str(order) + o)
+unlock()
+
+# lists under another name, open points
+builds('k1', 'k2')
+join('k1', 'k1.c')
+note('k1', 'build')
+other = os.path.join(BOARD, 'jobs', 'k1.jobs.more.json')
+json.dump(T('found'), open(other, 'w'))
+c, o = done(holder('k1'), 'k1', 'tj')
+ok('new jobs in a list nobody reads: refused, and they are named', c == 1 and 'on no list: found' in o, o)
+json.dump([{'what': 'no name'}], open(other, 'w'))
+c, o = done(holder('k1'), 'k1', 'tj')
+ok('a list there that is no list: refused', c == 1 and 'is not a list of jobs' in o, o)
+json.dump(T('found'), open(other, 'w'))
+note('k1', 'build', T('found'))
+c, o = done(holder('k1'), 'k1', 'tj', '--not', 'the spare copy')
+ok('put where it belongs: taken', c == 0 and 'FOR THE NEXT ROUND: found' in o and 'found' not in state('tj')['items'], o)
+got = ' '.join(run('take', holder(i), '--session', 'tj')[1] for i in ('k2',))
+ok('a job of the same task is shown what is still open', 'STILL OPEN: k1: build: the spare copy' in got, got)
+join('k2', 'k2.c')
+note('k2', 'build')
+c, o = done(holder('k2'), 'k2', 'tj', '--closes', 'A')
+c2, o2 = done(holder('k2'), 'k2', 'tj', '--closes', 'k1')
+ok('closing what is not open: refused; closing the open point: taken', c == 1 and 'is neither' in o and c2 == 0, o + o2)
+finish('tj')
+st = json.load(open(os.path.join(ST, 'stamp.json')))
+[p for p in st['plans'] if p['session'] == 'tj'][-1]['items']['k2']['log'][-1]['line'] = 300   # five minutes in line
+json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
+c0, o0 = run('round', 'end', '--session', 'tj', '--nothing-lost', 'test')
+for n in range(1, 7):
+    run('waste', f'W{n}', '--cause', 'plugin', '--why', 'a sentence.', '--now', 'another.', '--session', 'tj')
+c, o = run('round', 'end', '--session', 'tj', '--nothing-lost', 'test')
+ok('the task is reported as done once its open point is closed', c == 0 and '| A | done |' in o and 'not done' not in o, o)
+ok('the report shows the time in line over all helpers, and no sentence ends in two full stops',
+   c0 == 1 and '5.0 min of helper time: waiting for a turn' in o0 and '5.0 min of it in line for a file' in o and 'a sentence.\n   - **Next time:** another.\n' in o and '..' not in o.split('**Time wasters:**')[1].split('**Your')[0], o0 + o)
+unlock()
+# ---- round pt18 (2026-12-22): 28 faults of the gate itself
+def edit(sid, change):
+    """Change the gate's own record of a round, as time passing would."""
+    st = json.load(open(os.path.join(ST, 'stamp.json')))
+    change([p for p in st['plans'] if p['session'] == sid][-1])
+    json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
+
+
+def write(name, text):
+    with open(os.path.join(JOINED, name), 'w') as f:
+        f.write(text)
+
+
+def closed(i, *extra, sid='tj'):
+    note(i, 'build')
+    return done(holder(i, sid) or 'none', i, sid, *extra)
+
+
+# 1: a line with places
+builds('q1', 'q2', 'q3')
+edit('tj', lambda x: x['items'].update(q9={**x['items']['q3'], 'holder': None, 'after': ['q3'], 'log': []}))
+join('q1', 'x.c')
+join('q2', 'x.c', wait=5)
+ok('a job that others wait for goes before one that asked earlier', join('q3', 'x.c', wait=5) is None and closed('q1')[0] == 0
+   and join('q2', 'x.c', wait=5) is None and 'YOURS' in str(join('q3', 'x.c')))
+r = subprocess.run([sys.executable, '-c', f'import sys; sys.argv = ["gate.py", "join", "{holder("q2")}", "q2", "x.c", "--session", "tj"]; src = open(r"{GATE}", encoding="utf8").read().replace("STUCK = 10 * 60", "STUCK = 10 * 60").replace("JOIN_WAIT, WATCH_WAIT = 540", "JOIN_WAIT, WATCH_WAIT = 1"); exec(compile(src, r"{GATE}", "exec"), {{"__name__": "__main__", "__file__": r"{GATE}"}})'],
+                   capture_output=True, text=True, timeout=60)
+ok('one in line is told who has the file, since when, and its place', 'x.c: q3 (' in r.stdout and 'since' in r.stdout and 'number 1 in line' in r.stdout, r.stdout + r.stderr)
+edit('tj', lambda x: x['turns']['q3'].update(t=time.time() - 700))
+write('x.c', 'new')
+join('q2', 'x.c', wait=5)
+o = crew('tj')
+os.utime(os.path.join(JOINED, 'x.c'), (time.time() - 660,) * 2)
+join('q2', 'x.c', wait=5)
+o2, o3 = crew('tj'), crew('tj')
+ok('ten minutes without a change in files others wait for: the dispatcher is told once; a changed file is a sign of life',
+   'has held' not in o and 'has held x.c for q3' in o2 and '1 in line' in o2 and 'has held' not in o3, o + o2 + o3)
+# 5: the alarm
+edit('tj', lambda x: x['men'][x['items']['q2']['holder']].update(t=time.time() - 3600, seen=time.time() - 60))
+edit('tj', lambda x: x['men'][x['items']['q3']['holder']].update(t=time.time() - 3600))
+o = crew('tj')
+ok('an hour on a job: LOOK, but not for one that stands in line', f"LOOK: {holder('q3')} has had q3" in o and f"LOOK: {holder('q2')}" not in o, o)
+unlock()
+
+# 2: nothing to join
+builds('n1', 'n2', 'n3', 'n4')
+join('n1', 'x.c')
+c, o = closed('n2', '--nothing', 'the static part already does it')
+c2, o2 = closed('n1', '--nothing', 'x')
+ok('a job without a change in the test copy ends without a turn; not one that has files of it', c == 0 and item('n2')['stage'] == 'done' and not item('n2').get('open') and c2 == 1, o + o2)
+c, o = closed('n3', '--not', 'the merge')
+ok('what is handed on unjoined is called so', 'NOT JOINED: the merge' in item('n3')['open'], str(item('n3')))
+c, o = closed('n4', '--owner', 'which colour do you want')
+ok('only the user can go on with it: nobody gets the job, and the report says what it waits for', c == 0 and item('n4')['stage'] == 'owner' and 'waits for the user' in item('n4')['open'], o)
+closed('n1')
+finish('tj')
+c, o = run('round', 'end', '--session', 'tj', '--nothing-lost', 'x')
+ok('the round can end with it', 'unfinished' not in o, o)
+unlock()
+
+# 3 and 4: orders that hold
+on('tw')
+start(T('A', 'B', 'C', 'D', 'E'), sid='tw', name='tw')
+crew('tw')
+edit('tw', lambda x: x['men'].update({'Haiku-7': {'model': 'haiku', 'effort': 'low', 'state': 'working', 'told': True, 't': time.time()}}))
+launch('Haiku-2', 'haiku', 'tw')
+want = state('tw')['men']['Haiku-2']['for']
+o = run('take', 'Haiku-7', '--session', 'tw')[1]
+o2 = run('take', 'Haiku-2', '--session', 'tw')[1]
+ok('the job is held for the one that was named, whoever asks first', f'JOB {want}\n' not in o and f'JOB {want}\n' in o2, f'{want} ' + o + o2)
+unlock()
+on('tw')
+start(T('A', 'B', 'C', 'D', 'E'), sid='tw', name='tw')
+o = crew('tw')
+c, o2 = run('release', 'Haiku-2', '--session', 'tw')
+ok('a helper that was ordered and never launched can be released', named(o)[1][0] == 'Haiku-2' and c == 0 and state('tw')['men']['Haiku-2']['state'] == 'gone', o + o2)
+edit('tw', lambda x: x['men']['Haiku-1'].update(t=time.time() - 400))
+o = crew('tw')
+ok('ordered and not launched for minutes: the dispatcher is told', 'LOOK: Haiku-1 was to be launched' in o, o)
+unlock()
+
+# 6 and 7: the same work twice, and what rests on what
+F = lambda i, f, **k: [{'id': i, 'what': f'work {i}', 'files': f, 'items': 1, 'screen': False, **k}]
+on('td')
+start(T('A', 'B'), sid='td', name='td')
+go_all('td')
+hand_on('Haiku-1', 'td', F('a1', ['src/gfx/a.c']) + F('a2', ['z.c']))
+note('B', 'scout', F('b1', ['C:/game/src/gfx/A.c:120 (the loop)']))
+c, o = done('Haiku-1', 'B', 'td')
+note('B', 'scout', F('b1', ['C:/game/src/gfx/A.c:120 (the loop)'], unlike='another loop') + F('more', ['m.c']) + F('else', ['q.c']))
+c2, o2 = done('Haiku-1', 'B', 'td')
+ok('a new job on the files of a listed one: refused, both are shown; taken once they were compared', c == 1 and 'new b1 (' in o and 'a1 (open' in o and 'work a1' in o and c2 == 0, o + o2)
+go_all('td')
+h1 = holder('a1', 'td')
+note('a1', 'build')
+run('join', h1, 'a1', 'a.c', '--session', 'td')
+done(h1, 'a1', 'td')
+with open(os.path.join(BOARD, 'jobs', 'a2.build.md'), 'w') as f:
+    f.write('RESULT: done\nWORK COPY: C:/w FILES: src/z.c, src/new_part.c, `tools/t.py`\nNOT VERIFIED: the look in the game')
+done(holder('a2', 'td'), 'a2', 'td', '--nothing', 'x')
+ok('the files a builder really changed count, not only those the scout named', {'src/new_part.c', 'tools/t.py'} <= set(state('td')['items']['a2']['files']), str(state('td')['items']['a2']))
+go_all('td')
+[run('take', p, '--session', 'td') for p, h in state('td')['men'].items() if h['state'] == 'woken']
+go_all('td')
+p, q = holder('more', 'td'), holder('else', 'td')
+note('more', 'build')
+c, o = done(p, 'more', 'td', '--after', 'else')
+x = state('td')
+ok('a job that rests on an unjoined one is handed back, and waits', c == 0 and x['items']['more']['stage'] == 'build' and not x['items']['more'].get('holder') and 'else' in x['items']['more']['after'], o)
+note('else', 'build')
+c, o = done(q, 'else', 'td', '--after', 'more')
+ok('two that would wait for each other: refused', c == 1 and 'circle' in o, o)
+q = holder('b1', 'td')
+edit('td', lambda x: x['items']['b1'].update(after=['else']))
+c, o = run('join', q, 'b1', 'x.c', '--session', 'td')
+note('b1', 'build')
+c2, o2 = done(q, 'b1', 'td')
+ok('what a job rests on is checked at join and at done', c == c2 == 1 and 'rests on else' in o and 'rests on else' in o2, o + o2)
+unlock()
+
+# 8, 12, 13, 15 and the covered job
+builds('m1', 'm2', 'm3', 'm4')
+write('m.c', 'line one\nline two\n')
+for i in ('m1', 'm2'):
+    edit('tj', lambda x, i=i: x['men'][x['items'][i]['holder']].update(t=time.time() - 600))
+o = join('m1', 'm.c')
+write('m.c', 'line one\nline two\nadded by m1\n')
+ok('nobody else changed it: said so', 'Nobody else changed' in str(o), str(o))
+closed('m1')
+o = join('m2', 'm.c')
+ok('join says what others changed since the work copy was made', 'CHANGED BY OTHERS' in str(o) and 'm.c by m1' in str(o), str(o))
+write('m.c', 'line one\nline two\nadded by m2\n')
+c, o = closed('m2')
+ok("a join that takes out another job's lines: refused, and they are named", c == 1 and 'm1: m.c: added by m1' in o, o)
+write('m.c', 'line one\nadded by m1\nadded by m2\n')
+c, o = closed('m2')
+ok('put back: taken. An older line may go', c == 0, o)
+ok('the files a job really changed are its files', item('m2')['files'] == ['m.c'], str(item('m2')))
+c, o = run('claim', holder('m3'), 'm3', 'path flag', '0x20000', '--session', 'tj')
+c2, o2 = run('claim', holder('m4'), 'm4', 'Path flag', '0x20000', '--session', 'tj')
+c3, o3 = run('claim', holder('m4'), 'm4', 'path flag', '0x40000', '--session', 'tj')
+ok('a shared number belongs to one job', c == c3 == 0 and c2 == 1 and 'belongs to m3' in o2, o + o2 + o3)
+unlock()
+on('tc')
+start(T('A'), sid='tc', name='tc', helpers='1')
+go_all('tc')
+hand_on('Haiku-1', 'tc', F('c1', ['k.c']) + F('c2', ['k.c']) + F('c3', []) + F('c4', []))
+go_all('tc')
+join('c1', 'k.c', sid='tc')
+write('k.c', 'x')
+c, o = closed('c1', '--not', 'the proof', '--closes', 'c3', sid='tc')
+x = state('tc')
+ok('a job somebody did too is off the list; an own open point stays', c == 0 and x['items']['c3']['stage'] == 'done' and x['items']['c1']['open'] == 'build: the proof', o + str(x['items']['c3']))
+[run('take', p, '--session', 'tc') for p, h in state('tc')['men'].items() if h['state'] == 'woken']
+go_all('tc')
+p = holder('c2', 'tc')
+o = run('take', p, '--session', 'tc')[1] if p else str(state('tc')['items'])
+ok('a job is shown what was joined on its files since it was listed', 'JOINED ON THE SAME FILES' in o and 'c1: work c1' in o, o)
+c, o = run('amend', 'c4', '--covered-by', 'c2', '--session', 'tc')
+c2, o2 = run('amend', 'c4', '--note', 'use the red one', '--after', 'c2', '--session', 'tc')
+c3, o3 = run('amend', 'c4', '--covered-by', 'c1', '--session', 'tc')
+c4, o4 = run('amend', 'c2', '--note', 'x', '--session', 'tc')
+ok('the dispatcher corrects a waiting job, or closes it as done by a joined one; not one that is held', c == c4 == 1 and c2 == c3 == 0 and state('tc')['items']['c4']['stage'] == 'done', o + o2 + o3 + o4)
+unlock()
+
+# 19: the time in line is not work time
+builds('l1', 'l2')
+join('l1', 'x.c')
+edit('tj', lambda x: x['men'][x['items']['l1']['holder']].update(t=time.time() - 3600, line=3000))
+closed('l1')
+l = item('l1')['log'][-1]
+ok('waiting in line is not counted as work', 9 <= l['min'] <= 11 and l['line'] == 3000 and json.load(open(os.path.join(ST, 'times.json')))['sonnet'][-1] < 11, str(l))
+# 17: the last check
+with open(os.path.join(BOARD, 'jobs', 'l1.build.md'), 'w') as f:
+    f.write('RESULT: done\nNOT VERIFIED: the look in the game')
+os.path.exists(os.path.join(BOARD, 'jobs', 'l1.audit.md')) and os.remove(os.path.join(BOARD, 'jobs', 'l1.audit.md'))
+closed('l2', '--nothing', 'x')
+run('audits', 'off')
+crew('tj')
+p = os.path.join(BOARD, 'jobs', 'WHOLE.open.md')
+ok('the main session gets one list of everything that was not proven', os.path.isfile(p) and 'l1: the look in the game' in open(p).read(), os.path.isfile(p) and open(p).read() or 'no list')
+unlock()
+
+# 13: the lock is shared by every session; 23: short commands; 26: the id
+sys.path.insert(0, tmp)
+hold = subprocess.Popen([sys.executable, '-c', f'import sys, time; sys.path.insert(0, r"{tmp}"); import gate\nwith gate._lock():\n    print("held", flush=True); time.sleep(11)'], stdout=subprocess.PIPE, text=True)
+hold.stdout.readline()
+c, o = run('crew', '--session', S)
+hold.wait()
+ok('the state is locked by another session for eleven seconds: a command waits and does not crash', 'Timeout' not in o and 'Traceback' not in o, o)
+builds('s1')
+slow = lambda ms, who: run(stdin=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': 'tj', 'agent_id': who, 'tool_name': 'Bash', 'tool_input': {'command': 'make x'}, 'tool_response': {}, 'duration_ms': ms}))[1]
+ok('the advice on slow commands comes after a minute, not after 40 s; both are in the report', 'took' not in slow(40000, 'u1') and 'took' in slow(70000, 'u2') and len(json.load(open(os.path.join(ST, 'commands.json')))['tj']) == 2)
+unlock()
+ok('the hook names the session id', '--session tj' in said('x', 'tj')[1], said('x', 'tj')[1])
+# ---- every round looks the same (2026-12-22)
+def stop(text, sid, **kw):
+    c, o = run(stdin=json.dumps({'hook_event_name': 'Stop', 'session_id': sid, 'last_assistant_message': text, **kw}))
+    return json.loads(o)['reason'] if o.strip() else ''
+
+
+def heads(o):
+    return re.findall(r'^(?:## |\*\*)([A-Z][^:*|]*)', re.sub(r'Round \w+', 'Round', o.split('\n**UPDATE')[0]), re.M)
+
+
+unlock()
+on('pa')
+start(T('A', 'B'), sid='pa', name='pa1')
+long = 'I looked at many things and here is what I found. ' * 12
+said('<task-notification> a helper ended', 'pa')
+why = stop(long, 'pa')
+ok('a long update in a working round: sent back once, with the one line to use', 'UPDATE line' in why and '**Round pa1, ' in why and 'jobs done' in why and not stop(long, 'pa', stop_hook_active=True), why)
+line = re.search(r'UPDATE \(.*?\): (.*)', crew('pa'))
+ok('`crew` prints that line, and it goes through', bool(line) and not stop(line[1], 'pa'), str(line))
+said('what is the beam made of?', 'pa')
+ok('an answer to the user may be longer', not stop(long, 'pa'))
+finish('pa')
+run('lesson', '--round', 'pa1', '--wrong', 'x', '--now', 'y')
+c, o = run('round', 'end', '--session', 'pa', words=False)
+for w in re.findall(r'^(W\d): ', o, re.M):
+    run('waste', w, '--cause', 'plan', '--why', 'x', '--now', 'y', '--session', 'pa')
+c, o = run('round', 'end', '--session', 'pa', words=False)
+f = re.search(r'words in (.*?report\.json)', o)
+ok("round end without the dispatcher's words: refused, the form lies ready", c == 1 and bool(f) and set(json.load(open(f[1]))['proof']) >= {'A', 'B'}, o)
+f = f[1]
+form = json.load(open(f))
+good = {**form, 'now': 'It is built, not installed.', 'proof': dict.fromkeys(form['proof'], '3 of 3 tests pass'), 'not_proven': ['the game itself'], 'your_turn': 'Try it.'}
+
+
+def words(**over):
+    json.dump({**good, **over}, open(f, 'w'))
+    return run('report', '--session', 'pa')
+
+
+bad = [words(now=''), words(proof={'A': 'x'}), words(proof=dict.fromkeys(form['proof'], 'x' * 201)), words(next='a sentence'), words(not_proven=['two\nlines']), words(now='<fill in>'), words(extra=1)]
+ok('an empty, missing, too long, unfilled or extra part of the form: refused', all(c == 1 and 'REFUSED' in o for c, o in bad), str(bad))
+words()
+os.utime(f, (1, 1))
+c, o = run('report', '--session', 'pa')
+ok('words left over from an earlier round: refused', c == 1 and 'older than the last job' in o, o)
+words()
+c, o = run('round', 'end', '--session', 'pa', words=False)
+text = o.split('nothing before or after it:\n')[-1].split('\nEND OF THE REPORT')[0]
+HEADS = ['Round', 'Open points', 'Covered by another job', 'Final audit', 'Not proven', 'Time', 'Helpers', 'Where the time went', 'All helpers together', 'Time wasters', 'Your prompts',
+         'What else went wrong, and what changes', 'Waiting for the next round', 'Your turn']
+seen = [h for h in re.findall(r'(?:^## |\*\*)([A-Z][^:*]*?)(?= \w+: report|:\*\*|\*\* \()', text, re.M) if h in HEADS]
+ok('the report is finished: every heading, in the fixed order, no blank to fill in', c == 0 and seen == HEADS and '<' not in text and '3 of 3 tests pass' in text and 'It is built, not installed.' in text, str(seen) + text)
+ok('the table of the time always has the same nine rows', len(re.findall(r'\| [\d.]+ \| \d+% \|', text)) == 9, text)
+why = stop('## Round pa1: report\nMy own version.', 'pa')
+ok('a rewritten report: sent back with the right text', text in why, why)
+ok('an introduction before it: sent back too', bool(stop('Here it is.\n' + text, 'pa')))
+ok('it never becomes a loop', not stop('my own version', 'pa') and not stop('something else', 'pa'))
+good['now'] = 'It is installed.'
+c, o = words()
+ok('a change after the end: the same report again, with the same minutes', c == 0 and text.replace('It is built, not installed.', 'It is installed.') in o, o)
+ok('sent as it is: accepted, whatever comes later is free', not stop(text.replace('It is built, not installed.', 'It is installed.'), 'pa') and not stop(long, 'pa'))
+ok('a session outside Big Boss is left alone', not stop(long, 'nobody'))
+
+def report(sid='tj'):
+    c, o = run('round', 'end', '--session', sid, '--nothing-lost', 'test')
+    for w in re.findall(r'^(W\d): ', o, re.M):
+        run('waste', w, '--cause', 'plan', '--why', 'x', '--now', 'y', '--session', sid)
+    return run('round', 'end', '--session', sid, '--nothing-lost', 'test') if c else (c, o)
+
+
+# ---- finds: only what the task needs, one step deep (2026-12-22)
+unlock()
+on('sg')
+start(T('A', 'B'), sid='sg', name='sg1')
+go_all('sg')
+row = lambda i, steps=1, **kw: {'id': i, 'what': f'change {i}', 'files': [f'{i}.c'], 'after': [], 'items': 1, 'screen': False, **({'steps': steps} if steps else {}), **kw}
+hand_on('Haiku-1', 'sg', [row('g1', 9)])
+hand_on('Haiku-1', 'sg', [row('g2', 9)])
+go_all('sg')
+note('g1', 'build', [{'id': 'f1'}])
+run('join', holder('g1', 'sg'), 'g1', 'g1.c', '--session', 'sg')
+c0, o0 = done(holder('g1', 'sg'), 'g1', 'sg')
+note('g1', 'build', [row(f'f{k}') for k in range(14)])
+c, o = done(holder('g1', 'sg'), 'g1', 'sg')
+x = state('sg')
+ok('what a builder finds is never added to a working round; it waits for the next one', c0 == 1 and 'is not a list of jobs' in o0 and c == 0 and 'FOR THE NEXT ROUND: f0, f1' in o
+   and not any(k.startswith('f') for k in x['items']) and not x['items']['g1'].get('open'), o0 + o)
+got = run('take', holder('g2', 'sg'), '--session', 'sg')[1]
+ok('a builder reads both rules: finds wait, and thirty minutes', 'it waits for the next round' in got and 'after 30 minutes' in got, got)
+# thirty minutes on one job
+p = holder('g2', 'sg')
+bash = lambda **k: run(stdin=json.dumps({'hook_event_name': 'PostToolUse', 'session_id': 'sg', 'agent_id': 'ag9', 'tool_name': 'Bash', 'tool_input': {'command': 'ls'}, 'tool_response': {}, 'duration_ms': 50, **k}))[1]
+run(stdin=json.dumps({'tool_name': 'Bash', 'session_id': 'sg', 'agent_id': 'ag9', 'tool_input': {'command': f'python "C:/x/skills/bigboss/gate.py" take {p} --session sg'}}))
+edit('sg', lambda x: x['men'][p].update(t=time.time() - 29 * 60))
+o1 = bash()
+edit('sg', lambda x: x['men'][p].update(t=time.time() - 40 * 60, line=11 * 60))
+o2 = bash()
+edit('sg', lambda x: x['men'][p].update(line=0))
+o3, o4 = bash(agent_id='other'), bash()
+o5 = bash()
+ok('thirty minutes on one job, without the time in line: told once to join what works, and nobody else', o1 == o2 == o3 == o5 == '' and 'g2 has taken 30 minutes' in o4 and '--not' in o4, repr((o1, o2, o3, o4, o5)))
+most, order, o = finish('sg')
+c, o2 = report('sg')
+part = o2.split('Waiting for the next round')[1]
+ok('the round runs to its end; the report names twelve finds and where the others are', 'ALL JOBS ARE JOINED' in o and 'f0: change f0' in part and 'f12' not in part and 'and 2 more in' in part, o + o2)
+ok('the finds are kept in a file', [r['id'] for r in json.load(open(os.path.join(BOARD, 'jobs', 'next.round.json')))] == [f'f{k}' for k in range(14)])
+unlock()
+# ---- who audits at the end (2026-12-22)
+on('ow')
+start(T('A', 'B'), sid='ow', name='ow1')
+c, o = run('audits', 'off')
+go_all('ow')
+hand_on('Haiku-1', 'ow', [row('w1', 9, screen=True)])
+hand_on('Haiku-1', 'ow')
+[hand_on(p, 'ow') for p in go_all('ow')]
+o2 = crew('ow')
+t = open(os.path.join(BOARD, 'jobs', 'WHOLE.open.md')).read()
+ok('audits off: no Opus at all, the main session is told that it is the only check', c == 0 and 'OFF' in o and not named(o2) and 'STEP 7' in o2 and 'nobody but their builders' in o2 and not any(h['model'] == 'opus' for h in state('ow')['men'].values()), o + o2)
+ok('and it gets what nobody clicked through, and what only a scout called done', 'w1: the user sees or clicks it' in t and 'B: a scout says it was done already' in t, t)
+prove('ow')
+c, o = report('ow')
+ok('the report says that nobody else audited', c == 0 and '**Separate audits:** none;' in o, o)
+c, o = run('check', plan(T('A'), name='ow.json', lessons='x'), '--session', 'ow')
+c2, o2 = run('audits', 'on')
+c3, o3 = run('check', plan(T('A'), name='ow.json', lessons='x'), '--session', 'ow')
+ok('the chart says who audits, on and off', 'separate auditors are off on this PC' in o and 'ON' in o2 and 'separate Opus auditors check it' in o3, o + o2 + o3)
+start(T('A'), sid='ow', name='ow2')
+go_all('ow')
+hand_on('Haiku-1', 'ow', T(*(f'n{k}' for k in range(12))))
+[hand_on(p, 'ow') for p in go_all('ow')]
+o = crew('ow')
+x = state('ow')
+ok('twelve jobs of one task: two auditors side by side, ten and two', named(o) == [('Opus-1', 'opus'), ('Opus-2', 'opus')] and [len(it['of']) for it in x['items'].values() if 'of' in it] == [10, 2], o)
+got = go_all('ow')
+ok('an auditor reads which jobs, their notes, and that nobody builds after it', all(w in got['Opus-1'] for w in ('n0, n1', 'n0.build.md', 'nobody builds after you')), got['Opus-1'])
+note('A-audit', 'audit', T('late'))
+c, o = done('Opus-1', 'A-audit', 'ow')
+ok('it cannot put new jobs on the list', c == 1 and 'takes no new jobs' in o, o)
+unlock()
+# ---- small enough for one agent (2026-12-22)
+unlock()
+on('sm')
+small = lambda *n, **kw: run('check', plan([{'id': f'S{k}', 'what': 'x', **({'steps': v} if v else {})} for k, v in enumerate(n)], name='sm.json', lessons='x', sized=False, **kw), '--session', 'sm')
+c, o = small(3, 4)
+c2, o2 = small(4, 4)
+c3, o3 = small(4, 0)
+ok('seven changes in all: refused, one agent does them', c == 1 and 'TOO SMALL FOR BIG BOSS: 7 changes' in o and 'CHART READY' not in o, o)
+ok('eight: the chart', c2 == 0 and 'CHART READY' in o2, o2)
+ok('a task nobody counted: refused', c3 == 1 and '"steps" is missing for S1' in o3, o3)
+start(T('A', 'B'), sid='sm', name='sm1')
+go_all('sm')
+c, o = hand_on('Haiku-1', 'sm', [row('s1', 3)])
+ok('one task is still to be counted: the round goes on', 'small' not in state('sm'), o)
+c, o = hand_on('Haiku-1', 'sm', [row('s2', 4)])
+o2 = crew('sm')
+ok('the scouts count seven or fewer in all: nobody builds, and the jobs are named', 'TOO SMALL FOR BIG BOSS' in o2 and 's1: change s1' in o2 and not named(o2) and all(h['model'] == 'haiku' for h in state('sm')['men'].values()), o + o2)
+c, o = run('round', 'end', '--session', 'sm')
+ok('that round ends without an audit or a report', c == 0 and 'nothing was built' in o and 'sm' not in json.load(open(os.path.join(ST, 'round.json')))['working'], o)
+start(T('A', 'B'), sid='sm', name='sm2')
+go_all('sm')
+hand_on('Haiku-1', 'sm', [row('u1', 4)])
+hand_on('Haiku-1', 'sm', [row('u2', 4)])
+ok('eight counted: the round goes on', 'small' not in state('sm') and 'TOO SMALL' not in crew('sm'), crew('sm'))
+unlock()
+# ---- round r11 (2026-12-22)
+def mark(i, text, stage='audit'):
+    with open(os.path.join(BOARD, 'jobs', f'{i}.{stage}.md'), 'w') as f:
+        f.write('RESULT: done, and here is why\n' + text)
+
+
+# 1: the last level decides
+builds('v1', 'v2', 'v3', 'v4', 'v5')
+for i in ('v1', 'v2', 'v5'):
+    join(i, f'{i}.c')
+closed('v1')
+closed('v2', '--open', 'the page look on a quiet PC ' + 'and so on ' * 40)
+c, o = closed('v3', '--covered-by', 'v4')
+c2, o2 = closed('v3', '--covered-by', 'v1')
+join('v4', 'v4.c')
+closed('v4', '--open', 'one', '--closes', 'v2')
+closed('v5')
+finish('tj')
+c3, o3 = report()
+ok('covered by a job that is not joined yet: refused; by a joined one: taken, without a turn', c == 1 and '--after v4' in o and c2 == 0, o + o2)
+ok('all joined, small points left: the task is done, not "not done"', c3 == 0 and re.search(r'\| A \| done, 1 open point \| 6 \|', o3) and 'not done' not in o3.split('**Time')[0], o3)
+ok('open points and covered jobs have a short list of their own', '**Open points:**\n- v4: one\n' in o3 and '**Covered by another job:**\n- v3 by v1' in o3, o3)
+unlock()
+sys.path.insert(0, tmp)
+import gate as G
+J = lambda **k: {'stage': 'done', 'log': [{'stage': 'build'}, {'stage': 'audit'}], **k}
+ok('each verdict by itself', [G._verdict(j) for j in (
+    J(), J(open='build: x', short=True), J(open='audit: x', short=True), J(open='audit: x'), J(covered='a'), J(stage='owner', open='waits'), J(stage='cancelled'))]
+   == ['done', 'not done', 'not done', 'open', 'covered', 'owner', 'cancelled'])
+ok('a long point is cut to one line', len(G._brief('audit: ' + 'word ' * 100)) <= 160)
+
+# 2: the final audit is proven
+builds('e1')
+join('e1', 'e.c')
+write('e.c', 'x')
+closed('e1')
+finish('tj', prove=False)
+log, exe = os.path.join(BOARD, 'tests.log'), os.path.join(BOARD, 'app.exe')
+F2 = lambda *a: run('final', *a, '--session', 'tj')
+USED = 'Start -> Rooms -> Place -> the room stands there'
+c, o = run('round', 'end', '--session', 'tj', '--nothing-lost', 'x')
+ok('round end without the final audit: refused', c == 1 and 'final audit is not proven' in o, o)
+open(log, 'w').write('212 passed so far\n')
+open(exe, 'w').write('x')
+c, o = F2('--tests', log, '--used', USED, '--built', exe)
+ok('the tests still run: no proof', c == 1 and 'still running' in o, o)
+open(log, 'w').write('2 failed\nEXIT 1\n')
+c, o = F2('--tests', log, '--used', USED, '--built', exe)
+open(log, 'w').write('all passed\nEXIT 0\n')
+c2, o2 = F2('--tests', log, '--used', 'page.evaluate(place)', '--built', exe)
+c3, o3 = F2('--tests', log, '--used', USED)
+os.utime(exe, (time.time() - 9000,) * 2)
+c4, o4 = F2('--tests', log, '--used', USED, '--built', exe)
+ok('failed tests, a script instead of clicks, no build, an old build: refused', c == c2 == c3 == c4 == 1 and 'EXIT 1' in o and 'script call' in o2 and '--built' in o3 and 'not rebuilt' in o4, o + o2 + o3 + o4)
+open(exe, 'w').write('new')
+c, o = F2('--tests', log, '--used', USED, '--built', exe)
+ok('finished tests, real clicks, a new build: taken', c == 0, o)
+os.utime(os.path.join(JOINED, 'e.c'), (time.time() + 60,) * 2)
+c, o = run('round', 'end', '--session', 'tj', '--nothing-lost', 'x')
+os.utime(os.path.join(JOINED, 'e.c'), (time.time() - 60,) * 2)
+c2, o2 = report()
+ok('a fix after the tests: they are run again before the round ends', c == 1 and 'changed at' in o and c2 == 0, o + o2)
+ok('the report says what the final audit was', 'tests ended with EXIT 0' in o2 and 'the room stands there' in o2, o2)
+unlock()
+
+# 5: folders nobody may change
+own = tempfile.mkdtemp(prefix='bb-test-owner-')
+atexit.register(lambda: shutil.rmtree(own, ignore_errors=True))
+os.makedirs(os.path.join(own, 'ours'))
+for n in range(3):
+    open(os.path.join(own, f'm{n}.bin'), 'w').write('model')
+p = plan(T('A'), name='pf.json', lessons='x', protected=None)
+on('tp')
+c, o = run('check', p, '--session', 'tp')
+c2, o2 = run('check', plan(T('A'), name='pf.json', lessons='x', protected=[own + '/nope']), '--session', 'tp')
+c3, o3 = run('check', plan(T('A'), name='pf.json', lessons='x', protected=[os.path.dirname(JOINED)]), '--session', 'tp')
+ok('a plan that does not say what is protected, names no folder, or protects the test copy: refused', c == c2 == c3 == 1 and 'protected' in o and 'is no folder' in o2 and 'lies in the protected' in o3, o + o2 + o3)
+start(T('A'), sid='tp', name='tp', protected=[own, '!' + own + '/ours'])
+go_all('tp')
+hand_on('Haiku-1', 'tp', T('w1', 'w2'))
+go_all('tp')
+open(os.path.join(own, 'ours', 'new.bin'), 'w').write('x')
+time.sleep(1.1)
+c, o = hand_on(holder('w1', 'tp'), 'tp')
+ok('a change in the part that was left out: nothing happens', c == 0 and 'STOPPED' not in o, o)
+keep_t = os.stat(os.path.join(own, 'm1.bin'))
+subprocess.run([sys.executable, '-c', f'open(r"{own}/m1.bin", "w").write("other model")'])   # from inside a program: no command names it
+w2 = holder('w2', 'tp')
+c, o = hand_on(w2, 'tp')
+ok('a program wrote into a protected folder: the round stops, with the file and the job that was running', c == 1 and 'ROUND STOPPED' in o and 'm1.bin (changed)' in o and f'w2 ({w2})' in o
+   and 'w1 (' not in o, o)
+o = crew('tp')
+c, o2 = run('take', w2, '--session', 'tp')
+c3, o3 = run('round', 'end', '--session', 'tp', '--nothing-lost', 'x')
+ok('nothing is launched, handed out or ended, and the user is asked', 'LAUNCH' not in o and 'Keep the change?' in o and c == c3 == 1 and 'STOPPED' in o2, o + o2 + o3)
+with open(os.path.join(own, 'm1.bin'), 'w') as f:
+    f.write('model')
+os.utime(os.path.join(own, 'm1.bin'), ns=(keep_t.st_atime_ns, keep_t.st_mtime_ns))
+o = crew('tp')
+c, o2 = run('take', w2, '--session', 'tp')
+ok('put back as it was: the round goes on, and the one that stopped is woken for its job', 'STOPPED' not in o and f'{w2} (for w2)' in o and 'JOB w2' in o2, o + o2)
+os.remove(os.path.join(own, 'm2.bin'))
+o = crew('tp')
+tick('Files in a protected folder changed. Keep the change?', 'Yes', 'tp')
+o2 = crew('tp')
+c, o3 = hand_on(w2, 'tp')
+ok('the user keeps the change: the round goes on from there', 'm2.bin (gone)' in o and 'STOPPED' not in o2 and c == 0, o + o2 + o3)
+c, o = call('Write', 'tp', file_path=os.path.join(own, 'm0.bin'), content='x')
+c2, o2 = call('Read', 'tp', file_path=os.path.join(own, 'm0.bin'))
+ok('an edit tool there: refused at once; reading is fine', c == 2 and 'may not change' in o and c2 == 0, o + o2)
+unlock()
+
+# 3: no long command in a turn
+builds('h1', 'h2')
+p1 = holder('h1')
+as_ = lambda who, cmd, **k: run(stdin=json.dumps({'tool_name': 'Bash', 'session_id': 'tj', 'agent_id': who, 'tool_input': {'command': cmd, **k}}))
+as_('ag1', f'python "{GATE}" take {p1} --session tj'.replace(tmp, 'C:/x/skills/bigboss'))
+c0, o0 = as_('ag1', 'npm test', timeout=600000)
+join('h1', 'x.c')
+c, o = as_('ag1', 'npm test', timeout=600000)
+c2, o2 = as_('ag1', 'npm test', run_in_background=True)
+c3, o3 = as_('ag1', 'npm test -- one', timeout=120000)
+c4, o4 = as_('ag2', 'npm test', timeout=600000)
+ok('a long test while it holds files of the test copy: refused; before that, a short one, or another helper: not', c == c2 == 2 and '--later' in o and c0 == c3 == c4 == 0, o0 + o + o2 + o3 + o4)
+closed('h1', '--later', 'npm test')
+join('h2', 'x.c')
+closed('h2', '--later', 'npm test')
+go_all('tj')
+finish('tj')
+t = open(os.path.join(BOARD, 'jobs', 'WHOLE.open.md')).read()
+ok('the long tests are listed once, for the last check of the whole', t.count('npm test') == 1, t)
+unlock()
+
+# 4 and 7: clicks, and x of y
+builds('s1', 's2', 's3')
+edit('tj', lambda x: x['items']['s3'].update(items=4967))
+mark('s3', 'x', 'build')
+join('s3', 's3.c')
+c, o = done(holder('s3'), 's3', 'tj')
+c2, o2 = done(holder('s3'), 's3', 'tj', '--count', '65')
+ok('a job of 4,967 things: the count is asked for, and 65 of them is not done', c == 1 and '--count' in o and c2 == 0 and G._verdict(item('s3')) == 'not done' and '65 of 4,967' in item('s3')['open'], o + o2)
+for i in ('s1', 's2'):
+    closed(i, '--nothing', 'x')
+crew('tj')
+edit('tj', lambda x: [x['items'].update({k: {**x['items']['A-audit'], 'screen': True}}) for k in ('s1', 's2')])
+go_all('tj')
+[run('take', p, '--session', 'tj') for p, h in state('tj')['men'].items() if h['state'] == 'woken']
+go_all('tj')
+o = run('take', holder('s1'), '--session', 'tj')[1]
+mark('s1', 'no word on it')
+c, o1 = done(holder('s1'), 's1', 'tj')
+mark('s1', 'CLICKS: page.evaluate(() => placeRoom(3)) -> room -> ok')
+c2, o2 = done(holder('s1'), 's1', 'tj')
+mark('s1', 'CLICKS: Rooms -> Place')
+c3, o3 = done(holder('s1'), 's1', 'tj')
+mark('s1', 'CLICKS: Rooms -> Place -> click beside Deku Tree -> the room stands there')
+c4, o4 = done(holder('s1'), 's1', 'tj')
+ok('what the user sees needs the real clicks, first to last; a script call is no proof', 'CLICKS' in o and c == c2 == c3 == 1 and 'script call' in o2 and c4 == 0, o + o1 + o2 + o3 + o4)
+mark('s2', 'CLICKS: none: the page server did not start')
+c, o = done(holder('s2'), 's2', 'tj')
+ok('not clicked through, and said so: taken, and it stays an open point', c == 0 and 'not clicked through: the page server' in item('s2')['open'] and not item('s2')['short'], o)
+unlock()
+on('td')
+start(T('A', 'B'), sid='td', name='td')
+go_all('td')
+note('A', 'scout', [{'id': 'a1', 'what': 'x', 'files': ['a.c']}])
+c, o = done('Haiku-1', 'A', 'td')
+ok('a scout that does not count, or say what is on screen: refused', c == 1 and '"items"' in o and '"screen"' in o, o)
+unlock()
+
+# 6: the same work again, also when it is joined already
+builds('d1')
+join('d1', 'viewer.js')
+write('viewer.js', 'x')
+closed('d1')
+edit('tj', lambda x: x['items'].update(d2={**x['items']['A'], 'stage': 'scout', 'from': 'd2', 'holder': None, 'log': []}))
+crew('tj')
+run('take', 'Haiku-1', '--session', 'tj')
+note('d2', 'scout', F('d3', ['tools/viewer.js']))
+c, o = done('Haiku-1', 'd2', 'tj')
+note('d2', 'scout', [{**F('d3', ['tools/viewer.js'])[0], 'unlike': 'that one was the walls'}])
+c2, o2 = done('Haiku-1', 'd2', 'tj')
+ok('a new job on the files of a joined one: shown, and it has to say why it is another', c == 1 and 'd1 (joined' in o and '"unlike"' in o and c2 == 0 and item('d3')['unlike'], o + o2)
+unlock()
+
+# 8: heavy things by free memory
+builds('m1', 'm2', 'm3')
+
+
+def heavy(i, *a, wait=6):
+    try:
+        return subprocess.run([sys.executable, GATE, 'heavy', holder(i), i, *a, '--session', 'tj'], capture_output=True, text=True, timeout=wait).stdout
+    except subprocess.TimeoutExpired:
+        return None
+
+
+mem(20)
+o1 = heavy('m1', '6', 'page server')
+o2 = heavy('m2', '6', 'browser')
+ok('20 GB free: one of 6 GB starts, the next one waits before the PC runs short', 'YOURS' in str(o1) and o2 is None, f'{o1} {o2}')
+mem(40)
+o3, o4 = heavy('m2', '6', 'browser'), heavy('m3', '6', 'tests')
+ok('with memory to spare they run together: helpers are not capped', 'YOURS' in str(o3) and 'YOURS' in str(o4), f'{o3} {o4}')
+mem(5)
+for i in ('m1', 'm2', 'm3'):
+    heavy(i, 'off')
+o = heavy('m1', '6', 'page server')
+ok('hardly any memory, and nothing of ours is running: one goes ahead, nobody waits for ever', 'YOURS' in str(o), str(o))
+join('m1', 'x.c')
+closed('m1')
+ok('a job handed on gives its place back', not state('tj').get('heavy'), str(state('tj').get('heavy')))
+mem(40)
+unlock()
+
+# 9: harmless commands
+GP = 'C:/Users/x/.claude/skills/bigboss/gate.py'
+for name, cmd in (("the gate's path in a variable", f'G="{GP}"; python "$G" crew --session x && python "$G" watch --session x'),
+                  ("the gate's path in a variable, beside the written-out one", f'G="{GP}"; python "{GP}" go "C:/p.json" --session x && python "{GP}" round start --name r --session x'),
+                  ('a read-only search that also names a project\'s list of dev servers', 'cd "/c/a b"; grep -rl tools11- tools | head; grep -n tools11 /c/Modding/.claude/launch.json; git worktree list'),
+                  ('the full path of Python with ; behind it', f'PY={sys.base_prefix}/python.exe; $PY -I x.py'.replace(chr(92), '/')),
+                  ('a process looked up by name', '''Get-CimInstance Win32_Process -Filter "Name='python.exe' or Name='node.exe'" | ? { $_.Name -eq 'bash.exe' }'''),
+                  ('the list of commands', f'python "{GP}" --help')):
+    c, o = call('Bash', 'tj', command=cmd)
+    ok('harmless, so it runs: ' + name, c == 0, o)
+for name, cmd in (('a copy over the gate', f'G="{GP}"; cp evil.py "$G"'), ('the name handed to a program', f'G="{GP}"; export G; python -c "import os; open(os.environ[\'G\'],\'w\')"'),
+                  ('an exported name', f'export G="{GP}"; python x.py'), ('every name exported', f'set -a; G="{GP}"; python x.py'), ('a second use that writes', f'G="{GP}"; python "$G" crew; echo x > $G'),
+                  ('a settings file beside launch.json', 'cp a.json /c/Modding/.claude/settings.json'), ('launch.json as a way up', 'cat /c/Modding/.claude/launch.json/../hooks/x'),
+                  ('a program put in the place of node', 'cp evil.exe C:/tools/node.exe'), ('the folder of settings', 'ls ~/.claude'),
+                  ('a piped line as the user\'s message', f'echo x | python "{GP}"')):
+    c, o = call('Bash', 'tj', command=cmd)
+    ok('still refused: ' + name, c == 2, o)
+
+# 10: quiet after a round
+on('q10')
+note_ = '<task-notification><summary>done</summary></task-notification>'
+ok('no round and no chart: no step line after a message or a notice', said('thanks, looks good', 'q10')[1] == '' and said(note_, 'q10')[1] == '')
+ok('`/bigboss` prints step 1, and so does `next`', 'STEP 1' in said('/bigboss', 'q10')[1] and 'STEP 1' in run('next', '--session', 'q10')[1])
+
+# the copy and the real folder
+builds('z1')
+real = tempfile.mkdtemp(prefix='bb-test-real-')
+atexit.register(lambda: shutil.rmtree(real, ignore_errors=True))
+shutil.copytree(JOINED, real, dirs_exist_ok=True)
+write('Tool.cs', 'code')
+write('same.txt', 'one')
+open(os.path.join(real, 'same.txt'), 'w').write('two')
+c, o = run('compare', real, '--session', 'tj')
+shutil.copytree(JOINED, real, dirs_exist_ok=True)
+c2, o2 = run('compare', real, '--session', 'tj')
+ok('a merge that skipped a kind of file, and one that differs: both are named; none left: said so', c == 1 and 'tool.cs' in o.lower() and 'same.txt' in o and c2 == 0, o + o2)
+unlock()
+import gate as G
+ok('slow commands are grouped by what they do, not by their folders',
+   G._short('cd "C:/a b/c"; O="C:/x y/tasks/b1.output"; until grep -q exit $O; do sleep 10; done') == G._short('O=C:/q/tasks/zz9.output; until grep -q exit $O; do sleep 10; done')
+   and G._short('python "C:/a b/long/one.py" x') == 'python one.py x' and G._short('python C:/a/long/two.py x') == 'python two.py x',
+   G._short('cd "C:/a b/c"; O="C:/x y/tasks/b1.output"; until grep -q exit $O; do sleep 10; done') + ' | ' + G._short('python C:/a/long/two.py x'))
 
 c, o = call('NotebookEdit', notebook_path=GATE)
 ok('a notebook edit of the gate: refused', c == 2, o)
@@ -928,7 +1680,7 @@ c2, o2 = call('Write', file_path=os.path.join(sys.base_prefix, 'python312._pth')
 c3, o3 = call('Bash', command='cp x.py "%s"' % os.path.join(lib, 're.py').replace(os.sep, '/'))
 if not WIN:   # elsewhere Python's prefix is shared with the system: only its library folder is guarded, and by edit
     c2 = c3 = 2
-ok("the files of the Python that runs the gate: refused by edit and by shell", c == c2 == c3 == 2, o + o2 + o3)
+guarded("the files of the Python that runs the gate: refused by edit and by shell", c == c2 == c3 == 2, o + o2 + o3)
 c, o = call('Write', file_path=os.path.join(lib, 'site-packages', 'x.py'))
 c2, o2 = call('Bash', command='"%s" -m pip list' % sys.executable.replace(os.sep, '/'))
 ok('its add-on packages, and running it: allowed', c == 0 and c2 == 0, o + o2)
@@ -995,14 +1747,14 @@ up = os.path.dirname(sys.base_prefix)
 c, o = call('Bash', 'z1', command='mv "%s" "%s2"' % ((up.replace(os.sep, '/'),) * 2))
 c2, o2 = call('PowerShell', 'z1', command='Rename-Item $env:LOCALAPPDATA\\%s Python2' % os.sep.join(up.split(os.sep)[-2:]))
 c3, o3 = call('mcp__plugin_desktop-commander_desktop-commander__move_file', 'z1', source=up, destination=up + '2')
-ok('the folder above the Python that runs the gate is not moved, by shell or by tool', c == c2 == c3 == 2 or not WIN, o + o2 + o3)
+guarded('the folder above the Python that runs the gate is not moved, by shell or by tool', c == c2 == c3 == 2 or not WIN, o + o2 + o3)
 c, o = call('mcp__plugin_desktop-commander_desktop-commander__move_file', 'z1', source=os.path.dirname(ST), destination='C:/x')
 c2, o2 = call('mcp__plugin_desktop-commander_desktop-commander__move_file', 'z1', source='C:/proj/a', destination='C:/proj/b')
 ok("a folder above the gate's state is not moved; another folder is", c == 2 and c2 == 0, o + o2)
 for host in ('127.0.0.2', os.environ.get('COMPUTERNAME', 'pc')):
     c, o = call('Write', 'z1', file_path='\\\\' + host + '\\' + lib[0] + '$' + lib[2:] + '\\re.py')
     c2, o2 = call('Write', 'z1', file_path='\\\\' + host + '\\' + lib[0] + '$' + lib[2:] + '\\site-packages\\x.py')
-    ok("Python's files by this PC's own network name: refused (add-on packages are not) " + host[:3], (c == 2 and c2 == 0) or not WIN, o + o2)
+    guarded("Python's files by this PC's own network name: refused (add-on packages are not) " + host[:3], (c == 2 and c2 == 0) or not WIN, o + o2)
 pd = next(d for d in os.environ['PATH'].split(os.pathsep) if d.strip() and os.path.isdir(d))
 c, o = call('Write', 'z1', file_path=os.path.join(pd, 'anything.cmd'))
 c2, o2 = call('Write', 'z1', file_path=os.path.join(home, 'x', 'bun.exe'))
@@ -1015,7 +1767,7 @@ for cmd in ('docker exec -it box /bin/bash', '"C:/Program Files/nodejs/node.exe"
 c, o = call('PowerShell', 'z1', command='Rename-Item $env:LOCALAPPDATA\\Programs Programs2')
 c2, o2 = call('Bash', 'z1', command='cmd /c ren %LOCALAPPDATA%\\Programs P2')
 c3, o3 = call('PowerShell', 'z1', command='Rename-Item $env:USERPROFILE\\AppData\\Local Local2')
-ok('the folders above Python by a variable: not renamed', c == c2 == c3 == 2 or not WIN, o + o2 + o3)
+guarded('the folders above Python by a variable: not renamed', c == c2 == c3 == 2 or not WIN, o + o2 + o3)
 c, o = call('mcp__x__move', 'z1', **{'from': up, 'to': up + '2'})
 c2, o2 = call('mcp__x__delete_directory', 'z1', path=os.path.join(home, '.claude'))
 c3, o3 = call('mcp__x__rename', 'z1', old_path=os.path.join(home, '.claude', 'skills'), new_path='C:/x')
@@ -1135,7 +1887,8 @@ run('go', PN, '--session', 'nx')
 seen.append(steps())
 run('round', 'start', '--name', 'rnx', '--session', 'nx')
 seen.append(steps())
-want = ('STEP 1', 'STEP 4', 'STEP 5', 'STEP 6')
+ok('no round and no chart: silent', seen.pop(0).strip() == '')
+want = ('STEP 4', 'STEP 5', 'STEP 6')
 ok('five wordings at each of four stages: the same next step', all(w in x and 'DIFFERENT' not in x for w, x in zip(want, seen)), '\n'.join(seen))
 c, o = run('next', '--session', 'nobody')
 ok('`next` for a session outside the mode says so', c == 0 and 'off' in o, o)
@@ -1146,10 +1899,10 @@ def slow(ms, sid='nx', agent='a1', tool='Bash'):
                                  'tool_input': {'command': 'make'}, 'tool_response': {}, 'duration_ms': ms}))[1]
 
 
-ok('a command under 15 s: no reminder', slow(14000) == '')
-o = slow(16000)
-ok('a command over 15 s: the reminder, as context for that helper', 'additionalContext' in o and '16 s' in o and 'Make slow commands' in o, o)
-ok('at most once a minute for one helper, another helper gets its own', slow(20000) == '' and 'Make slow' in slow(20000, agent='a2', tool='PowerShell'))
+ok('a command under a minute: no reminder', slow(59000) == '')
+o = slow(61000)
+ok('a command over a minute: the reminder, as context for that helper', 'additionalContext' in o and '61 s' in o and 'Make slow commands' in o, o)
+ok('at most once a minute for one helper, another helper gets its own', slow(70000) == '' and 'Make slow' in slow(70000, agent='a2', tool='PowerShell'))
 ok('no reminder outside a working round', slow(20000, sid='nobody', agent='a3') == '')
 for cmd, want in (('sleep 100; tail -1 x.log', 2), ('make & sleep 2m; cat y', 2), ('Start-Sleep -Seconds 90; Get-Date', 2), ('Start-Sleep 45', 2), ('ping -n 240 127.0.0.1 >/dev/null; cat x', 2),
                   ('sleep 5; tail x', 0), ('until grep -q done x.log; do sleep 30; done', 0), ('until grep -q done x.log; do date; sleep 30; done', 0), ('n=0; while [ ! -s x ] && [ $((++n)) -lt 9 ]; do sleep 45; done', 0),

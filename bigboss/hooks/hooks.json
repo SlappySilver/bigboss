@@ -35,6 +35,17 @@
           }
         ]
       }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'for p in python3 python py; do \"$p\" -c \"import sys; sys.exit(sys.version_info < (3, 10))\" </dev/null 2>/dev/null && exec \"$p\" -I -S \"$0\"; done; exit 0' \"${CLAUDE_PLUGIN_ROOT}/skills/bigboss/gate.py\"",
+            "timeout": 10
+          }
+        ]
+      }
     ]
   }
 }

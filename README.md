@@ -1,7 +1,7 @@
 # Big Boss (Claude Code plugin)
 
 Big Boss mode runs work as rounds. All jobs of a round are on one shared list. Haiku scouts find out what has to be done, as many
-Sonnets as there are jobs build it, as many Opus as there are built jobs audit and join it. The main session does one final audit.
+Sonnets as there are jobs build, test and join it. When everything is built, separate Opus auditors check it, and the main session does the final audit.
 
 A gate (a hook) stands between the main session and its helpers. With the mode on it refuses any helper launch that is
 not part of a round you ticked Start for, and it refuses the usual ways around the chart.
@@ -11,12 +11,13 @@ not part of a round you ticked Start for, and it refuses the usual ways around t
 **The number of helpers follows the work.** Before a scout has looked, nobody knows how much there is to do. So the plan holds
 only your tasks: no teams, no head-counts, no minutes.
 
-- A scout looks at a task and cuts it into jobs. A task that is already done goes straight to an auditor.
-- The gate counts the jobs that wait and says how many builders and auditors to add, up to the number you ticked.
+- A scout looks at a task and cuts it into jobs. A task that is already done is only proven at the end.
+- The gate counts the jobs that wait and says how many builders to add, up to the number you ticked.
 - Whoever finishes gets the next job at once. Nobody waits for a team, and no job waits for a certain helper.
 - The critical path decides the order: the job that the longest chain of other jobs waits for is handed out first.
-- An auditor joins each proven job into a test copy straight away, one at a time. There is no big merge at the end.
-- A builder who finds more work puts it on the list, and it gets a helper of its own.
+- A builder tests its job and joins it into a test copy straight away, side by side with others unless they need the same file. There is no big merge at the end.
+- Nothing is added to a working round. What a builder finds on the way is written down for the next round and shown in the report.
+- A builder who is thirty minutes into a job is told to join what works. What is then missing shows as not done.
 - Minutes are measured per job, never estimated by anyone. The time left is worked out from the measured ones.
 
 ## Known weaknesses
@@ -73,8 +74,9 @@ it, and it cannot change the steps:
 1. The agent takes your tasks and reads each one back in one line.
 2. It shows the chart: what gets built, and what waits for what.
 3. A box comes up: start or change the chart, how much memory, how many helpers at once. Nothing starts before your tick.
-4. Scouts cut the tasks into jobs. Builders are added while the scouts still look, auditors while the builders still build.
-5. Every audited job goes into the test copy. When all are in, one last auditor checks the whole.
+4. Scouts cut the tasks into jobs. Builders are added while the scouts still look, and each joins its tested job into the test copy.
+5. When all are in, separate Opus auditors check them side by side, one for every ten jobs of a task, and one more checks the whole.
+   You have a final audit of your own? `audits off` turns these auditors off on your PC.
 6. The main session audits, explains every time waster the gate measured, and sends the report.
 
 ## Commands
@@ -88,18 +90,24 @@ What the agent runs for you (`python gate.py <command>`):
 |---|---|
 | `next` | Prints the step that comes now. |
 | `new <task> <task> ...` | Prints a plan to fill in. |
-| `check plan.json` | Checks the plan, prints the chart and the box. |
+| `check plan.json` | Checks the plan, prints the chart and the box. Seven changes or fewer in all: refused, one agent does that alone. |
 | `go plan.json` | Reads your ticks and opens that round. |
 | `round start --name <round>` | Locks the round. No new task goes in until it ends. |
 | `crew` | Says who to launch or wake now, by the count of jobs that wait. |
 | `watch` | The same, but it waits until somebody is needed. |
 | `release <helper>` | Puts the job of a helper that is gone back on the list. |
+| `amend <job> --note / --after / --covered-by` | Corrects a job nobody has begun. |
+| `compare <real folder>` | After the merge: every file that is missing or differs. |
+| `report` | Takes the agent's own words for the report from one form and prints the report, the same shape every round. |
+| `final --tests <log> --used "..." --built <file>` | The proof of the final audit. `round end` is refused without it. |
+| `audits on` / `audits off` | Separate Opus auditors at the end of every round. On unless you turn them off. |
 | `ask cancel <task>` / `cancel <task>` | Prints the box / cancels after your Yes. |
-| `ask on`, `off`, `session`, `schedule`, `agents` | Prints the box for that decision. |
+| `ask on`, `off`, `session`, `schedule`, `agents`, `protected` | Prints the box for that decision. |
 | `waste <W1> --cause ... --why "..." --now "..."` | Explains one time waster the gate measured. |
 | `lesson --round <name> --wrong "..." --now "..."` | Writes down what went wrong and what changes. |
 | `round end` | Ends the round, once its time wasters are explained and its lessons written, and prints the report. |
-| `take`, `join`, `done` | What the helpers run: get a job, their turn at the test copy, hand the job on. |
+| `take`, `join`, `done` | What the helpers run: get a job, their turn at files of the test copy, hand the job on. |
+| `heavy`, `claim` | What the helpers run: wait for free memory before something big, reserve a shared number. |
 | `python test_gate.py` | Proves the gate's rules in a temp folder. |
 
 ## Model versions
@@ -116,19 +124,20 @@ The token estimates were measured on 5.5 models.
 
 ## Speed
 
-- Helpers are added by count: one Sonnet per waiting job, one Opus per built job, one Haiku per four tasks. At most 18 at once.
-- When every place is taken and built jobs wait, a builder who finishes makes room for an auditor.
+- Helpers are added by count: one Sonnet per waiting job, one Haiku per four tasks. At most 18 at once.
+- A round takes as long as its longest chain of jobs, however many helpers there are. So jobs have no audit of their own, and nothing
+  is added on the way.
 - Each level runs at an effort: scouts low, builders medium, auditors high. A plan can set another. These defaults are a guess;
   `round end` prints a row per helper for the ledger, so you can judge them.
 - A fixed sleep of 30 seconds or more is refused in a round. Every helper is told to make slow commands finish sooner, and told
-  again after a command over 15 seconds (once a minute at most). This starts the gate once more per shell command: about 0.1 s
+  again after a command over a minute (once a minute at most). This starts the gate once more per shell command: about 0.1 s
   on the author's PC.
 
 ## Where the time went
 
 The report at the end of a round shows:
 
-- a table of the minutes that held up the end: scouting, building, auditing, waiting for a helper, waiting for a turn at the test
+- a table of the minutes that held up the end: scouting, building, the audits at the end, waiting for a helper, waiting for a turn at the test
   copy, the final audit. The rows add up to the whole round.
 - the longest chain of jobs, and the minutes per level.
 - the time wasters: long waits, a job that took more than twice as long as the others, commands over 15 seconds, work that was
