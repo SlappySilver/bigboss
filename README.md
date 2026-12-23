@@ -141,7 +141,7 @@ A plan names only the level (haiku, sonnet, opus). Claude Code picks the version
 
 ## See the structure
 
-`python viewer/viewer.py` opens a page in your browser that shows the round as a 3D structure while it runs: jobs, the lanes they form, the files and the work that tie lanes
+`python viewer/viewer.py` opens a page in your browser that shows the round as a 3D structure while it runs: jobs around their lane, lanes around the program, the files and the work that tie lanes
 together, and the merges. Drag to turn, click a thing to read about it, `Play` to see the round grow from its start. It only reads, and it runs on your computer only.
 
 ## Where the time went

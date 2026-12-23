@@ -1,0 +1,553 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Big Boss viewer</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg: #14161c; --ink: #e6e8ec; --dim: #9aa1ad; --line: #333845; --panel: #1b1e26e8; --work: #f4b63f; --bad: #f0524f; --haiku: #4cc3a5; --sonnet: #5b9df2; --opus: #b48cf5; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  canvas { position: fixed; inset: 0; display: block; }
+  canvas:active { cursor: grabbing; }
+  #names { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+  #names span { position: absolute; left: 0; top: 0; font-size: 12px; white-space: nowrap; color: var(--dim); text-shadow: 0 0 4px var(--bg), 0 0 4px var(--bg); }
+  #names .on { color: var(--ink); font-weight: 600; }
+  .panel { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+  #left { left: 16px; top: 16px; width: 290px; max-height: calc(100% - 110px); overflow: auto; }
+  #info { right: 16px; top: 16px; width: 320px; max-height: calc(100% - 110px); overflow: auto; overflow-wrap: anywhere; }
+  #time { left: 16px; right: 16px; bottom: 16px; display: flex; gap: 12px; align-items: center; }
+  h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
+  h2 { font-size: 15px; margin: 0 24px 2px 0; }
+  p { margin: 6px 0; }
+  .dim { color: var(--dim); }
+  .bad { color: var(--bad); }
+  select, button { font: inherit; color: var(--ink); background: #262a35; border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; }
+  select { width: 100%; }
+  button { cursor: pointer; }
+  button:hover, select:hover { border-color: var(--dim); }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--work); outline-offset: 2px; }
+  input[type=range] { flex: 1; min-width: 60px; accent-color: var(--work); }
+  input[type=checkbox] { accent-color: var(--dim); margin: 0; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 1px 12px; margin: 8px 0; padding-top: 8px; border-top: 1px solid var(--line); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  dt { color: var(--dim); }
+  ul { list-style: none; margin: 0; padding: 10px 0 0; border-top: 1px solid var(--line); }
+  li, label { display: flex; align-items: center; gap: 8px; }
+  li i { width: 12px; height: 12px; flex: none; border-radius: 50%; margin: 0 1.5px; }
+  i.ln { height: 4px; border-radius: 2px; width: 15px; margin: 0; }
+  i.sq { border-radius: 1px; transform: rotate(45deg) scale(.8); }
+  #clock { min-width: 128px; text-align: right; font-variant-numeric: tabular-nums; }
+  #close { position: absolute; right: 8px; top: 8px; padding: 0 8px; }
+  #empty { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; pointer-events: none; color: var(--dim); }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) { #left { width: 220px; } #info { top: auto; bottom: 80px; left: 16px; width: auto; max-height: 40%; } #clock { min-width: 90px; } }
+</style>
+<script type="importmap">{"imports": {"three": "/three.js"}}</script>
+</head>
+<body>
+<div id="names" aria-hidden="true"></div>
+<div id="empty" hidden></div>
+<section id="left" class="panel" aria-label="Run">
+  <h1><label for="pick">Run</label></h1>
+  <select id="pick"></select>
+  <p id="state" role="status"></p>
+  <dl id="facts"></dl>
+  <ul id="legend"></ul>
+</section>
+<aside id="info" class="panel" aria-live="polite" hidden><button id="close" aria-label="Close">×</button><div id="about"></div></aside>
+<section id="time" class="panel" aria-label="Time">
+  <button id="play">Play</button>
+  <input id="at" type="range" min="0" max="1000" value="1000" aria-label="Point in time of the run">
+  <span id="clock"></span>
+  <button id="end">Now</button>
+</section>
+<script type="module">
+import * as THREE from 'three'
+import { OrbitControls } from '/orbit.js'
+
+const $ = id => document.getElementById(id), V = (x = 0, y = 0, z = 0) => new THREE.Vector3(x, y, z)
+const MODEL = { haiku: 0x4cc3a5, sonnet: 0x5b9df2, opus: 0xb48cf5 }, SIZE = { haiku: 3, sonnet: 3.9, opus: 5.2 }
+const C = { work: 0xf4b63f, bad: 0xf0524f, bond: 0xc9d1dc, faint: 0x4a5160, none: 0x8b96a8, file: 0xea8a48, merge: 0xb48cf5 }
+const HOW = {
+  lattice: ['A crystal: every piece has its fixed place in the grid', 'Holds to what it stands on'],
+  molecules: ['Molecules: pieces bond, and small molecules join into bigger ones', 'Bond that holds'],
+  cells: ['Cells: the first cell divides, and its daughters lie inside it', ''],
+  living: ['Growth: each piece buds from an earlier one, outwards from the first', 'Holds to what it grew from'],
+  round: ['A round: jobs around their lane, lanes around the program', ''],
+}
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+const gl = new THREE.WebGLRenderer({ antialias: true })
+gl.setPixelRatio(Math.min(devicePixelRatio, 2))
+document.body.prepend(gl.domElement)
+const scene = new THREE.Scene()
+scene.background = new THREE.Color(0x14161c)
+const cam = new THREE.PerspectiveCamera(35, 1, 1, 9000)
+scene.add(new THREE.HemisphereLight(0xffffff, 0x30343f, 2.2))
+const sun = new THREE.DirectionalLight(0xffffff, 1.6)
+sun.position.set(1, 2, 1.5)
+cam.add(sun)
+scene.add(cam)
+const orbit = new OrbitControls(cam, gl.domElement)
+orbit.enableDamping = !still
+let touched = false, down = null, dirty = true
+orbit.addEventListener('change', () => dirty = true)
+gl.domElement.addEventListener('wheel', () => touched = true)
+gl.domElement.addEventListener('pointermove', e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) touched = true })   // turned by hand, not just clicked
+addEventListener('pointerup', () => setTimeout(() => down = null))
+
+const GEO = { ball: new THREE.SphereGeometry(1, 56, 36), gem: new THREE.OctahedronGeometry(1), stick: new THREE.CylinderGeometry(1, 1, 1, 10), taper: new THREE.CylinderGeometry(.55, 1, 1, 10), ring: new THREE.TorusGeometry(1, .07, 8, 48), line: new THREE.TorusGeometry(1, .0025, 4, 128) }
+let list = [], key = '', version = 0, round = null, how = '', at = Infinity, playing = false, picked = null, byHand = false
+let world = null, sites = [], sticks = [], faces = []   // faces: rings that always look at the viewer
+
+// ---- where things are. Only from the order they came in and what they stand on, so nothing moves while a run is played
+
+const key3 = p => p.map(Math.round).join()
+const GOLD = Math.PI * (3 - Math.sqrt(5))
+const onBall = (i, n) => { const y = 1 - 2 * (i + .5) / n, r = Math.sqrt(1 - y * y); return V(r * Math.cos(i * GOLD), y, r * Math.sin(i * GOLD)) }
+
+/** A cubic grid. Each shell is filled corners first, then faces, then edges; a piece takes the free place nearest to what it stands on. */
+function lattice(all) {
+  const L = 30, free = [], reach = Math.ceil(Math.cbrt(all.length) / 2)
+  for (let x = -reach; x <= reach; x++) for (let y = -reach; y <= reach; y++) for (let z = -reach; z <= reach; z++) {
+    const p = [x, y, z], shell = Math.max(...p.map(Math.abs))
+    if (shell) free.push({ p: V(x, y, z).multiplyScalar(L), shell, turn: shell * 10 + [0, 1, 2, 0][p.filter(Boolean).length] })
+  }
+  const seed = all[0].all[0].place === 'nucleus'   // without one the middle stays empty
+  if (seed) all[0].p = V()
+  let shell = 1
+  for (const s of all.slice(+seed)) {
+    const turn = Math.min(...free.map(f => f.turn)), near = s.on[0]?.p || V()
+    const best = free.filter(f => f.turn === turn).sort((a, b) => a.p.distanceTo(near) - b.p.distanceTo(near))[0]
+    free.splice(free.indexOf(best), 1)
+    s.p = best.p
+    shell = best.shell
+  }
+  const pts = [], n = shell
+  for (let a = -n; a <= n; a++) for (let b = -n; b <= n; b++) for (const f of [(a, b, c) => [a, b, c], (a, b, c) => [a, c, b], (a, b, c) => [c, a, b]]) pts.push(...f(a, b, -n), ...f(a, b, n))
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pts.map(q => q * L), 3))
+  world.add(new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0x8794ab, transparent: true, opacity: .75 })))
+  return V(.5, .36, 1)
+}
+
+/** Ball and stick, on a honeycomb as chemists draw it. What ends up bonded lies side by side from the start. */
+function molecules(all) {
+  const L = 21, near = new Map(all.map(s => [s, []]))
+  for (const b of sticks) { near.get(b.a).push(b.b); near.get(b.b).push(b.a) }
+  const nodeAt = (i, j, k) => V((i + j / 2 + (k ? .5 : 0)) * Math.sqrt(3), j * 1.5 + (k ? .5 : 0), k ? .22 : -.22).multiplyScalar(L)
+  const beside = (i, j, k) => k ? [[i, j, 0], [i + 1, j, 0], [i, j + 1, 0]] : [[i, j, 1], [i - 1, j, 1], [i, j - 1, 1]]
+  const seen = new Set(), groups = []
+  for (const first of [...all].sort((a, b) => near.get(b).length - near.get(a).length)) {
+    if (seen.has(first)) continue
+    const used = new Map([[key3([0, 0, 0]), first]]), group = [first], where = new Map([[first, [0, 0, 0]]])
+    seen.add(first); first.p = nodeAt(0, 0, 0)
+    for (const s of group) for (const o of near.get(s)) {
+      if (seen.has(o)) continue
+      let ring = [where.get(s)], spots = []   // the nearest free corner of the honeycomb
+      const been = new Set(ring.map(key3))
+      while (!spots.length) {
+        ring = ring.flatMap(q => beside(...q)).filter(q => !been.has(key3(q)) && been.add(key3(q)))
+        spots = ring.filter(q => !used.has(key3(q)))
+      }
+      const mates = near.get(o).filter(m => where.has(m)), far = q => mates.reduce((d, m) => d + nodeAt(...q).distanceTo(m.p), 0)
+      const spot = spots.sort((a, b) => far(a) - far(b))[0]
+      used.set(key3(spot), o); where.set(o, spot); seen.add(o); group.push(o); o.p = nodeAt(...spot)
+    }
+    const c = group.reduce((m, s) => m.add(s.p), V()).divideScalar(group.length)
+    group.forEach(s => s.p.sub(c))
+    groups.push({ group, r: Math.max(...group.map(s => s.p.length())) + L * .75, c: V() })
+  }
+  groups.sort((a, b) => b.r - a.r).forEach((g, i) => {   // the big one in the middle, the others around it
+    for (let k = 0; i && groups.slice(0, i).some(o => o.c.distanceTo(g.c) < o.r + g.r); k++) g.c.set(Math.cos(k * .35) * k * 1.6, Math.sin(k * .35) * k * 1.2, 0)
+    g.group.forEach(s => s.p.add(g.c))
+  })
+  return V(.12, .1, 1)
+}
+
+/** A cell divides: its daughters lie inside its wall, so a cell never has to move when another one divides. */
+function cells(all) {
+  const put = (s, p, r) => {
+    s.p = p; s.wall = r
+    const kids = all.filter(k => k.on[0] === s), n = kids.length
+    const f = n < 2 ? .5 : n < 8 ? Math.sin(Math.PI / n) / (1 + Math.sin(Math.PI / n)) : .8 / Math.cbrt(n)
+    kids.forEach((k, i) => put(k, (n < 8 ? V(Math.cos(i / n * 2 * Math.PI + s.i + .6), Math.sin(i / n * 2 * Math.PI + s.i + .6), 0) : onBall(i, n)).multiplyScalar(r * (1 - f) * .98).add(p), r * f * .94))
+  }
+  all.filter(s => !s.on.length).forEach((s, i) => put(s, V(i * 170), 80))
+  return V(.18, .22, 1)
+}
+
+/** Outwards in rings, like a tree trunk seen from above: a piece lies one ring farther out than the one it buds from, where there is most room. */
+function living(all) {
+  const STEP = 34, at = (a, r) => V(Math.cos(a) * r, Math.sin(a) * r, Math.sin(a * 3) * r * .12)
+  all.forEach(s => {
+    const mum = s.on[0]
+    s.far = mum ? mum.far + 1 : 0
+    s.turn = 0
+    if (!mum) return s.p = V()
+    const wide = mum.far ? 1 : Math.PI
+    const ways = Array.from({ length: 81 }, (_, i) => mum.turn + (i / 40 - 1) * wide)
+    const room = a => { const p = at(a, s.far * STEP); return Math.min(50, ...all.filter(o => o.p && o !== mum).map(o => o.p.distanceTo(p))) - (mum.far ? Math.abs(a - mum.turn) * 12 : 0) }
+    s.turn = ways.map(a => [room(a), a]).sort((a, b) => b[0] - a[0])[0][1]
+    s.p = at(s.turn, s.far * STEP)
+  })
+  const most = Math.max(...all.map(s => s.far))
+  for (let i = 1; i <= most; i++) {
+    const m = new THREE.Mesh(GEO.line, new THREE.MeshBasicMaterial({ color: 0x596375, transparent: true, opacity: .6 }))
+    m.scale.setScalar(i * STEP); world.add(m)
+  }
+  world.reach = most * STEP
+  return V(.1, -.25, 1)
+}
+
+/** A normal round: the program in the middle, merges around it, then the lanes in a circle, each with its jobs as a disc. */
+function wheel(all) {
+  const tidy = lanes => {   // once it is over: lanes that were merged with each other lie side by side. Before that nobody knows, and they keep their places
+    if (!round.end) return lanes
+    const seen = new Set(), walk = s => { if (seen.has(s)) return; seen.add(s); sticks.filter(b => b.b === s && b.kind === 'merge').forEach(b => walk(b.a)) }
+    all.filter(s => s.d.kind === 'program').forEach(walk)
+    return [...[...seen].filter(s => s.d.kind === 'lane'), ...lanes.filter(l => !seen.has(l))]
+  }
+  const of = k => all.filter(s => s.d.kind === k), lanes = tidy(of('lane')), jobs = new Map(lanes.map(l => [l, of('job').filter(j => j.d.lane === l.d.name)]))
+  const size = l => 9 + 4.6 * Math.sqrt(jobs.get(l).length), all_ = lanes.reduce((n, l) => n + 2 * size(l) + 6, 0), R = Math.max(70, all_ / 2 / Math.PI)
+  let a = Math.PI / 2
+  for (const l of lanes) {
+    const half = (size(l) + 3) / all_ * 2 * Math.PI
+    a -= half; l.p = V(Math.cos(a) * R, Math.sin(a) * R); l.tag = l.p.clone().setLength(R + size(l) + 3)
+    jobs.get(l).forEach((j, i) => j.p = V(Math.cos(i * GOLD), Math.sin(i * GOLD)).multiplyScalar(7 + 4.6 * Math.sqrt(i)).add(l.p))
+    a -= half
+  }
+  const into = s => sticks.filter(b => b.b === s && b.kind === 'merge').map(b => b.a), middle = l => Math.atan2(...['y', 'x'].map(q => l.reduce((n, s) => n + (s.p ? s.p[q] : 0), 0)))
+  const inner = (l, r) => { let was = []; for (const s of l) { let t = middle(s.from), k = 0; const p = () => V(Math.cos(t) * r, Math.sin(t) * r); while (was.some(o => o.distanceTo(p()) < 13) && k++ < 60) t += .15; s.p = p(); was.push(s.p) } }
+  for (const m of of('merge')) m.from = into(m)
+  const deep = m => m.deep ??= 1 + Math.max(0, ...m.from.filter(o => o.d.kind === 'merge').map(deep)), most = Math.max(0, ...of('merge').map(deep))
+  for (let i = 1; i <= most; i++) inner(of('merge').filter(m => m.deep === i), (R - Math.max(20, ...lanes.map(size))) * (1 - (i - .3) / (most + .7)))
+  for (const f of of('file')) f.from = sticks.filter(b => b.a === f).map(b => b.b)
+  inner(of('file'), R + 16 + Math.max(0, ...lanes.map(size)))
+  of('program').forEach(s => s.p = V())
+  return V(0, -.45, 1)
+}
+
+// ---- building the picture
+
+const mat = (color, more) => new THREE.MeshStandardMaterial({ color, roughness: .4, transparent: true, ...more })
+const wallMat = () => new THREE.ShaderMaterial({   // a cell wall: clear in the middle, bright at the rim
+  transparent: true, depthWrite: false, uniforms: { c: { value: new THREE.Color() }, o: { value: 1 } },
+  vertexShader: 'varying vec3 n, v; void main() { vec4 p = modelViewMatrix * vec4(position, 1.); n = normalMatrix * normal; v = -p.xyz; gl_Position = projectionMatrix * p; }',
+  fragmentShader: 'uniform vec3 c; uniform float o; varying vec3 n, v; void main() { float r = 1. - abs(dot(normalize(n), normalize(v))); gl_FragColor = vec4(c, o * (.05 + .85 * pow(r, 3.))); }',
+})
+
+function clear() {
+  if (world) { scene.remove(world); world.traverse(o => o.material?.dispose()); }
+  $('names').replaceChildren()
+  world = new THREE.Group(); scene.add(world)
+  sites = []; sticks = []; faces = []; picked = null
+}
+
+function mesh(geo, m, size) { const o = new THREE.Mesh(geo, m); o.scale.setScalar(size); o.visible = false; world.add(o); return o }
+
+function take(r, fresh) {
+  const was = picked?.id
+  clear()
+  round = r
+  how = r.laws ? list.find(l => l.key === key)?.how || 'round' : 'round'
+  const byId = new Map()
+  if (how === 'round') for (const d of r.nodes) { const s = { id: d.id, d, all: [d], on: [], i: sites.length }; byId.set(d.id, s); sites.push(s) }
+  else for (const d of r.nodes) {   // a stronger atom that takes over stands where the one before it stood
+    let s = d.again && byId.get(d.again)
+    if (s) s.all.push(d)
+    else { s = { id: d.id, all: [d], on: d.look ? [] : [...new Set(d.on.map(o => byId.get(o)).reverse())], i: sites.length, look: d.look }; sites.push(s) }
+    byId.set(d.id, s)
+  }
+  const bond = (a, b, more) => {
+    const old = a && b && sticks.find(k => k.kind === more.kind && (k.a === a && k.b === b || k.a === b && k.b === a))
+    if (old && more.told) old.told.push(...more.told)
+    else if (a && b && a !== b) sticks.push({ a, b, ...more })
+  }
+  if (how === 'round') for (const [a, b, kind] of r.bonds) bond(byId.get(a), byId.get(b), { kind })
+  else {
+    const start = byId.get(r.nodes[0]?.id)
+    for (const s of sites) if (how !== 'cells') s.on.forEach((o, i) => { if (!o.look && (how !== 'molecules' || o !== start)) bond(s, o, { kind: 'stands', more: i > 0 }) })
+    for (const [a, b, t, fits] of r.bonds) if (!byId.get(a).look && !byId.get(b).look) bond(byId.get(a), byId.get(b), { kind: 'told', told: [[t, fits]] })
+  }
+  const main = sites.filter(s => !s.look), looks = sites.filter(s => s.look)
+  if (!main.length) return
+  world.view = { lattice, molecules, cells, living, round: wheel }[how](main)
+  const low = Math.min(-(world.reach || 0), ...main.map(s => s.p.y - (s.wall || 8)))
+  looks.forEach((s, i) => s.p = V((i - (looks.length - 1) / 2) * 34, low - 26))
+
+  for (const s of sites) {
+    const k = s.d?.kind
+    s.mesh = mesh(s.look || k === 'merge' || k === 'program' ? GEO.gem : GEO.ball, mat(0), 1)
+    s.mesh.userData = s
+    s.mesh.position.copy(s.p)
+    s.halo = mesh(GEO.ring, new THREE.MeshBasicMaterial({ color: C.work, transparent: true }), 1)
+    s.halo.position.copy(s.p); faces.push(s.halo)
+    if (s.wall) { s.skin = mesh(GEO.ball, wallMat(), s.wall); s.skin.position.copy(s.p) }
+    if (how === 'molecules' && !s.look) { s.cloud = mesh(GEO.ball, wallMat(), 10.5); s.cloud.position.copy(s.p) }
+    s.beads = s.all.flatMap(d => d.wrong || []).map(([t, why], i) => {   // one red bead for every try that did not fit here
+      const b = mesh(GEO.gem, mat(C.bad, { emissive: C.bad, emissiveIntensity: .35, flatShading: true }), 1.5), a = -.6 + i * .62
+      b.position.set(Math.cos(a) * 8.2, Math.sin(a) * 8.2, 2).add(s.p)
+      return Object.assign(b, { t, why })
+    })
+    if (!s.d || k === 'lane' || k === 'program') { s.label = document.createElement('span'); s.label.textContent = s.d?.name || s.all[0].name; $('names').append(s.label) }
+  }
+  for (const b of sticks) {
+    b.mesh = mesh(b.kind === 'stands' && how === 'living' ? GEO.taper : GEO.stick, mat(C.bond), 1)
+    const d = b.a.p.clone().sub(b.b.p)
+    b.long = d.length()
+    b.mesh.position.copy(b.a.p).add(b.b.p).multiplyScalar(.5)
+    b.mesh.quaternion.setFromUnitVectors(V(0, 1, 0), d.normalize())
+  }
+  const box = new THREE.Box3()
+  for (const s of sites) box.expandByPoint(s.p.clone().addScalar(s.wall || 9)).expandByPoint(s.p.clone().addScalar(-(s.wall || 9)))
+  if (world.reach) box.expandByPoint(V(-world.reach, -world.reach)).expandByPoint(V(world.reach, world.reach))
+  world.box = box
+  if (fresh) { touched = false; fit() }
+  picked = sites.find(s => s.id === was) || null
+  legend()
+  show()
+}
+
+const span = () => [round.start, round.end || (running() ? Date.now() / 1000 : Math.max(round.start + 1, ...round.nodes.flatMap(n => (n.runs || []).map(r => r[1]))))]
+const running = () => list.find(r => r.key === key)?.state === 'running'
+const off = new Set(['file', 'uses'])   // of a normal round: shown only when asked for, a few hundred of them hide everything else
+
+/** What an atom, a job, a lane or a merge was doing at a point in time. */
+function doing(d, t) {
+  const run = d.runs?.find(r => r[0] <= t && t < r[1]), ends = (d.runs || []).filter(r => r[1] <= t).map(r => r[1])
+  if (run) return { s: 'work', by: run[2], model: run[3] }
+  if (d.now && d.now[0] <= t && t >= Math.max(0, ...(d.runs || []).map(r => r[1]))) return { s: 'work', by: d.now[1], model: d.now[2] }
+  if (d.wrong) return { s: d.in && d.in <= t ? 'done' : d.gone && d.gone <= t || d.wrong.some(w => w[0] <= t) ? 'bad' : ends.length ? 'built' : 'wait' }
+  if (d.runs?.some(r => r[0] > t)) return { s: 'wait' }
+  if (d.short || d.stage === 'owner') return { s: 'bad' }
+  return { s: d.stage === 'done' ? 'done' : 'wait' }
+}
+
+const LOOK = { wait: .22, built: .6, work: 1, done: 1, bad: 1 }
+function show() {
+  if (!round || !sites.length) return
+  const t = Math.min(at, span()[1])
+  for (const s of sites) {
+    const d = s.now = s.all.filter(d => d.born <= t).at(-1), k = s.d?.kind
+    const on = s.on_ = !!d && !(k === 'file' && off.has('file')), w = s.w = d ? doing(d, t) : { s: 'none' }
+    s.mesh.visible = on; s.halo.visible = on && w.s === 'work'
+    s.beads.forEach(b => b.visible = on && b.t <= t)
+    if (s.skin) s.skin.visible = on
+    if (s.cloud) s.cloud.visible = false
+    if (!on) continue
+    const model = d.model || w.model || d.runs?.at(-1)?.[3], own = k === 'file' ? C.file : k === 'program' ? C.merge : k === 'lane' ? C.none : MODEL[model] || C.none
+    const size = k ? { job: 2.1, lane: 4, merge: 5, file: 2.4, program: 10 }[k] : how === 'cells' ? s.wall * (SIZE[model] || 3) * .034 : SIZE[model] || 3
+    s.mesh.scale.setScalar(size); s.halo.scale.setScalar(size + (how === 'cells' ? s.wall * .1 : 1.8)); s.size = size
+    s.mesh.material.color.setHex(w.s === 'bad' ? C.bad : own)
+    s.mesh.material.emissive.setHex(w.s === 'work' ? own : 0)
+    s.mesh.material.emissiveIntensity = .45
+    s.mesh.material.opacity = k === 'program' || k === 'file' ? .9 : LOOK[w.s]
+    s.mesh.material.depthWrite = w.s !== 'wait'
+    if (s.skin) { s.skin.material.uniforms.c.value.setHex(w.s === 'work' ? C.work : w.s === 'bad' ? C.bad : own); s.skin.material.uniforms.o.value = w.s === 'wait' ? .35 : 1 }
+  }
+  const up = new Map(sites.map(s => [s, s])), top = s => { while (up.get(s) !== s) s = up.get(s); return s }
+  for (const b of sticks) {
+    const last = b.told?.filter(q => q[0] <= t).at(-1), [a, c] = [b.a.w, b.b.w]
+    b.mesh.visible = b.a.on_ && b.b.on_ && (b.told ? !!last : !(off.has(b.kind) || b.kind === 'after' && off.has('uses')) && b.kind !== 'lane')
+    b.state = !b.mesh.visible ? '' : b.told ? last[1] ? 'holds' : 'bad' : b.kind !== 'stands' ? 'holds' : a.s === 'bad' ? 'bad' : a.s === 'done' && c.s !== 'bad' ? 'holds' : 'open'
+    if (!b.mesh.visible) continue
+    if (b.state === 'holds') up.set(top(b.a), top(b.b))
+    const thin = b.kind !== 'stands' && b.kind !== 'told', r = thin ? .28 : b.more ? .3 : b.state === 'open' ? .28 : how === 'molecules' ? 1.25 : how === 'living' ? 1.15 : .5
+    b.mesh.scale.set(r, b.long, r)
+    b.mesh.material.color.setHex(thin ? { file: C.file, merge: C.merge }[b.kind] || MODEL.haiku : b.state === 'bad' ? C.bad : b.state === 'open' ? C.faint : C.bond)
+    b.mesh.material.opacity = picked && b.a !== picked && b.b !== picked ? .25 : thin ? .75 : 1
+  }
+  if (how === 'molecules') {
+    const many = new Map()
+    for (const s of sites) many.set(top(s), (many.get(top(s)) || 0) + 1)
+    for (const s of sites) if (s.cloud && s.on_ && many.get(top(s)) > 1) { s.cloud.visible = true; s.cloud.material.uniforms.c.value.setHex(0x9fc4e8); s.cloud.material.uniforms.o.value = .4 }
+  }
+  dirty = true
+  facts(t)
+  if (picked) about(picked)
+}
+
+function draw(now) {
+  requestAnimationFrame(draw)
+  if (document.hidden) return
+  if (playing && round) {
+    const [a, b] = span()
+    at = Math.min(b, at + (b - a) * Math.min(now - (draw.was || now), 100) / 30000)   // a whole run in half a minute
+    if (at >= b) stop()
+    bar(); show()
+  }
+  draw.was = now
+  orbit.update()
+  const beat = !still && sites.some(s => s.w?.s === 'work') && now - (draw.beat || 0) > 50
+  if (!dirty && !beat) return
+  if (beat) { draw.beat = now; for (const s of sites) if (s.halo?.visible) s.halo.material.opacity = .7 + .3 * Math.sin(now / 300) }
+  for (const f of faces) f.quaternion.copy(cam.quaternion)
+  gl.render(scene, cam)
+  labels()
+  dirty = false
+}
+
+function fit() {   // the finished structure is in view from the start, so the picture stands still while it is played
+  if (!world?.box) return
+  const c = world.box.getCenter(V()), size = world.box.getSize(V()), tall = Math.tan(cam.fov * Math.PI / 360), wide = Math.max(.3, (innerWidth - (innerWidth > 760 ? 340 : 0)) / Math.max(1, innerHeight - 90))
+  const flat = how !== 'lattice' && how !== 'cells', r = size.length() / 2
+  const far = flat ? Math.max(size.y / 2, size.x / 2 / wide) / tall * 1.22 + size.z : r / tall / Math.min(1, wide) * (how === 'cells' ? .85 : 1)
+  orbit.target.copy(c)
+  cam.position.copy(world.view).setLength(far).add(c)
+  cam.lookAt(c)
+  dirty = true
+}
+
+function labels() {
+  const w = innerWidth, h = innerHeight, taken = []
+  const named = sites.filter(s => s.label).map(s => { s.s = (s.tag || s.p).clone().project(cam); s.edge = (s.p.clone().add(V(0, s.halo.visible ? s.halo.scale.x : s.size || 3).applyQuaternion(cam.quaternion)).project(cam).y - s.p.clone().project(cam).y) * h / 2; return s })
+  for (const s of named.sort((a, b) => (b === picked) - (a === picked) || a.s.z - b.s.z)) {   // near ones first; one that would lie on another is left out
+    const wide = s.label.textContent.length * 6.4, x = (s.s.x + 1) / 2 * w - (s.tag ? (1 - s.tag.x / s.tag.length()) / 2 : .5) * wide, y = (1 - s.s.y) / 2 * h + (s.tag ? -9 : s.edge + 3)
+    const ok = s.on_ && s.s.z < 1 && !taken.some(([a, b, l]) => Math.abs(b - y) < 15 && x < a + l && a < x + wide)
+    s.label.hidden = !ok
+    if (!ok) continue
+    taken.push([x, y, wide])
+    s.label.style.transform = `translate(${x}px, ${y}px)`
+    s.label.className = s === picked ? 'on' : ''
+  }
+}
+
+function el(tag, text, cls = '') { const e = document.createElement(tag); e.textContent = text; e.className = cls; return e }
+
+function facts(t) {
+  const on = sites.filter(s => s.on_), count = (l, s) => l.filter(q => q.w.s === s).length
+  let rows
+  if (how === 'round') {
+    const jobs = on.filter(s => s.d.kind === 'job'), of = k => sites.filter(s => s.d.kind === k && s.d.born <= t).length
+    rows = [['Jobs', jobs.length], ['done', count(jobs, 'done')], ['worked on now', count(jobs, 'work')], ['for you, or not done', count(jobs, 'bad')], ['Lanes', round.planned ? `${of('lane')}, planned ${round.planned}` : of('lane')], ['Merges', of('merge')], ['Files that several lanes change', of('file')]]
+  } else {
+    const main = on.filter(s => !s.look), held = sticks.filter(b => b.state === 'holds').length, not = sticks.filter(b => b.state === 'bad').length, r = round.result
+    rows = [['Pieces', main.length], ['finished', count(main, 'done')], ['worked on now', count(on, 'work')], ['do not fit', count(main, 'bad')], ['Tries that did not fit', on.reduce((n, s) => n + s.beads.filter(b => b.visible).length, 0)]]
+    if (sticks.length) rows.push(['Bonds that hold', held], ...(not ? [['that do not', not]] : []))
+    if (round.molecules.length) rows.push(['Molecules', round.molecules.filter(m => m[0] <= t).at(-1)?.[1] ?? 0])
+    if (r) rows.push(['Hidden tests passed at the end', `${r.hidden_passed} of ${r.hidden_n}`], ['Cost in all', `$${(r.list_cost || 0).toFixed(2)}`])
+    else rows.push(['Tests', 'not scored yet'])
+  }
+  $('facts').replaceChildren(...rows.flatMap(([a, b]) => [el('dt', a), el('dd', b)]))
+}
+
+function legend() {
+  const row = (style, text, cls = '', kind = '') => {
+    const li = el('li', ''), i = el('i', '', cls), box = kind ? el('label', '') : li
+    i.style.cssText = style
+    if (kind) { const c = el('input', ''); c.type = 'checkbox'; c.checked = !off.has(kind); c.onchange = () => { c.checked ? off.delete(kind) : off.add(kind); show() }; box.append(c); li.append(box) }
+    box.append(i, text)
+    return li
+  }
+  const models = ['haiku', 'sonnet', 'opus'].map((m, i) => row(`background:var(--${m});transform:scale(${.7 + i * .2})`, m[0].toUpperCase() + m.slice(1)))
+  const work = row('border:2px solid var(--work)', 'Being worked on now'), wait = row('background:var(--dim);opacity:.4', 'Not begun')
+  $('legend').replaceChildren(...how === 'round' ? [...models, wait, work, row('background:var(--bad)', 'Waits for you, or not done'), row('background:var(--opus)', 'Merge', 'sq'), row('background:#ea8a48', 'Files that several lanes change', 'ln', 'file'), row('background:var(--haiku)', "One needs the other's work", 'ln', 'uses')]
+    : [...models, wait, row('background:var(--dim);opacity:.75', 'Built, not in the program yet'), work, row('background:var(--bad)', 'Does not fit'), row('background:var(--bad)', 'One try that did not fit', 'sq'), ...HOW[how][1] && sticks.length ? [row('background:#c9d1dc', HOW[how][1], 'ln'), ...sticks.some(b => b.kind === 'stands') ? [row('background:#4a5160', 'Not holding yet', 'ln')] : []] : how === 'cells' ? [row('border:2px solid var(--dim)', 'Cell wall, around its daughters')] : [], ...sites.some(s => s.look) ? [row('background:var(--opus)', 'The laws, or a look at the whole', 'sq')] : []])
+}
+
+const SAY = { wait: 'Not begun', built: 'Built, not in the program yet', work: 'Being worked on', done: 'Finished', bad: 'Does not fit' }
+function about(s) {
+  const box = $('about'), add = (tag, text, cls) => { if (text) box.append(el(tag, text, cls)) }, d = s.now || s.all[0]
+  box.replaceChildren()
+  add('h2', d.name)
+  if (how === 'round') {
+    add('div', { job: 'Job in lane ' + d.lane, lane: `Lane of ${d.jobs} jobs`, merge: 'Merge', file: `File that ${d.lanes} lanes change`, program: 'Where everything ends up' }[d.kind], 'dim')
+    add('p', d.what)
+    if (d.kind === 'file') add('p', sticks.filter(b => b.a === s).map(b => b.b.d.name).join(', '))
+    else if (d.kind !== 'program') add('p', s.w.s === 'work' ? `Now: ${s.w.by} (${s.w.model})` : s.w.s === 'done' ? 'Done' : s.w.s === 'bad' ? 'Waits for you, or not done' : 'Not begun, or between two steps')
+    if (d.open) add('p', 'Open: ' + d.open)
+  } else {
+    add('div', d.place, 'dim')
+    add('p', SAY[s.w.s] + (s.w.s === 'work' ? ` by ${s.w.by}` : ''))
+    add('p', d.what)
+    add('p', d.note, 'dim')
+    if (d.on.length) add('p', 'Stands on ' + d.on.map(o => round.nodes.find(n => n.id === o)?.name).join(', '))
+    for (const b of s.beads) if (b.visible) add('p', 'Did not fit: ' + b.why, 'bad')
+  }
+  for (const a of s.all) for (const [t0, t1, by, model, stage] of a.runs || []) add('div', `${stage || model}: ${by}, ${((t1 - t0) / 60).toFixed(1)} min`, 'dim')
+  $('info').hidden = false
+}
+
+const ray = new THREE.Raycaster(), spot = new THREE.Vector2()
+gl.domElement.addEventListener('pointerdown', e => down = [e.clientX, e.clientY])
+gl.domElement.addEventListener('pointerup', e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return   // it was a turn, not a click
+  ray.setFromCamera(spot.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), cam)
+  picked = ray.intersectObjects(sites.filter(s => s.on_).map(s => s.mesh))[0]?.object.userData || null
+  if (!picked) $('info').hidden = true
+  show()
+})
+$('close').onclick = () => { picked = null; $('info').hidden = true; show() }
+
+const two = n => String(n).padStart(2, '0')
+function bar() {
+  const [a, b] = span(), t = Math.min(at, b), long = b - a >= 3600, m = n => long ? `${Math.floor(n / 3600)}:${two(Math.floor(n / 60) % 60)}` : `${Math.floor(n / 60)}:${two(Math.floor(n % 60))}`
+  if (document.activeElement !== $('at') || playing || at === Infinity) $('at').value = Math.round((t - a) / Math.max(1, b - a) * 1000)
+  $('clock').textContent = `${m(t - a)} of ${m(b - a)} ${long ? 'h' : 'min'}`
+  $('end').textContent = running() ? 'Now' : 'End'
+  $('end').disabled = at === Infinity
+}
+function stop() { playing = false; $('play').textContent = 'Play'; if (round && at >= span()[1]) at = Infinity }
+$('at').oninput = e => { if (!round) return; stop(); const [a, b] = span(); at = +e.target.value >= 1000 ? Infinity : a + (b - a) * e.target.value / 1000; bar(); show() }
+$('end').onclick = () => { stop(); at = Infinity; bar(); show() }
+$('play').onclick = () => {
+  if (playing || !round) return stop()
+  if (at === Infinity) at = span()[0]
+  playing = true; $('play').textContent = 'Pause'
+}
+$('pick').onchange = e => { byHand = true; open(e.target.value) }
+
+function open(k) { key = k; version = 0; round = null; clear(); $('info').hidden = true; stop(); at = Infinity; look() }
+
+let busy = false
+async function look() {
+  if (busy) return
+  busy = true
+  const k0 = key
+  try {
+    list = await (await fetch('/rounds')).json()
+    const box = $('pick'), text = JSON.stringify(list.map(r => [r.key, r.name, r.state]))
+    if (box.dataset.was !== text) {
+      const groups = [['Team structures', r => r.how !== 'round' || r.group && r.group !== 'layout'], ['Big Boss rounds', r => !r.group && r.how === 'round'], ['Job lists laid out, nobody worked', r => r.group === 'layout']]
+      box.replaceChildren(...groups.map(([name, is]) => {
+        const g = el('optgroup', '')
+        g.label = name
+        g.append(...list.filter(is).map(r => new Option([r.name, r.group !== 'layout' && r.group, r.how === 'round' && new Date(r.start * 1000).toLocaleDateString(), r.group !== 'layout' && r.state].filter(Boolean).join(', '), r.key)))
+        return g
+      }).filter(g => g.children.length))
+      box.dataset.was = text
+    }
+    const best = list.find(r => r.state === 'running') || list[0]
+    if (best && (!key || !byHand && best.state === 'running') && key !== best.key) { key = best.key; version = 0; round = null; clear() }   // a run that starts is shown at once, unless one was picked by hand
+    box.value = key
+    const r = list.find(r => r.key === key)
+    $('empty').hidden = !!r
+    $('empty').textContent = 'No run yet. Start one: it shows up here by itself.'
+    if (!r) return
+    if (r.v !== version) {
+      const k = key, got = await (await fetch('/round/' + k)).json()
+      if (k === key) { const fresh = !version; version = r.v; take(got, fresh || !touched) }
+    } else if (r.state === 'running' && at === Infinity && !playing) show()
+    if (!round) return
+    $('state').replaceChildren(el('div', HOW[how][0]), el('div', r.state[0].toUpperCase() + r.state.slice(1) + (round.guess ? '. The run recorded when molecules joined, not which pieces: the pairs shown are one way that fits' : ''), 'dim'))
+    if (!playing) bar()
+  } catch (e) {
+    $('state').textContent = 'No connection: is the viewer window still open? ' + e.message
+    console.error(e)
+  } finally { busy = false; if (key !== k0 && !round) look() }
+}
+
+function size() { gl.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; const by = innerWidth > 760 ? 155 : 0; cam.setViewOffset(innerWidth, innerHeight, -by, 35, innerWidth, innerHeight); cam.updateProjectionMatrix(); if (!touched) fit(); dirty = true }
+addEventListener('resize', size)
+clear()
+size()
+look()
+setInterval(look, 2000)
+requestAnimationFrame(draw)
+</script>
+</body>
+</html>

@@ -13,6 +13,8 @@ import sys
 import threading
 import time
 import webbrowser
+from collections import Counter
+from itertools import combinations
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 HOME = os.path.join(os.path.expanduser('~'), '.claude')
@@ -21,7 +23,7 @@ STATE = os.environ.get('BIGBOSS_STATE') or os.path.join(HOME, 'bigboss-state')
 PORT = int(os.environ.get('BIGBOSS_VIEWER_PORT', 8765))
 QUIET = 1800   # seconds without any change: the round hangs or was left
 SKIP = {'.git', 'node_modules', 'venv', '.venv', '__pycache__', 'commit0', 'site-packages'}
-FILES = {'/': ('index.html', 'text/html'), '/three.js': ('three/three.module.min.js', 'text/javascript'), '/orbit.js': ('three/OrbitControls.js', 'text/javascript')}
+FILES = {'/': ('view.html', 'text/html'), '/three.js': ('three/three.module.min.js', 'text/javascript'), '/orbit.js': ('three/OrbitControls.js', 'text/javascript')}
 
 
 def _file(f):
@@ -88,6 +90,99 @@ def shape(x, source=''):
             'grown': grown.get('mode', ''), 'planned': grown.get('planned'), 'moves': len(grown.get('moves', ())), 'cells': any(n.get('model') for n in nodes)}
 
 
+# the setups of the team tests: what they are called, and how they are drawn. The folder of a run says which it is
+SETUPS = {'lattice': ('Crystal', 'lattice'), 'seedless': ('Crystal without a nucleus', 'lattice'), 'molecules': ('Molecular', 'molecules'), 'compound': ('Compound', 'molecules'), 'compound_late': ('Compound (joined at the end)', 'molecules'),
+          'cells': ('Cellular', 'cells'), 'living': ('Living', 'living'), 'growth': ('Growth', 'living')}
+
+
+def label(source, name):
+    """-> what the list calls it, how it is drawn, its group in the list."""
+    if m := re.fullmatch(r'(\w+)-(.+)-run(\w+)', source):
+        setup, lib, n = m.groups()
+        what, how = SETUPS.get(setup) or ((f"Living with a {setup[7:]}", 'living') if setup.startswith('living_') else (f'Big Boss {setup}', 'round'))
+        return f'{what}, run {n}', how, lib
+    if m := re.fullmatch(r'layout-(.+)-(\w+)', source):
+        return f'{m[1]} laid out as {m[2]}', 'round', 'layout'
+    return name, 'round', ''
+
+
+def joins(teams, seen, order, file):
+    """Who joined whom in a molecular run, as [a, b, seconds]. The run keeps only the sizes over time and who was together at the end: this is one way that fits both."""
+    team, groups, out = {p: i for i, t in enumerate(teams) for p in t}, [], []
+    order = [p for p in order if p in team]
+
+    def way(groups, want, left):
+        if sum(want.values()) == len(groups):
+            return [] if Counter(map(len, groups)) == want else None
+        pairs = [(a, b) for a, b in combinations(groups, 2) if team[a[0]] == team[b[0]] and len(a) + len(b) <= max(want)]
+        for a, b in sorted(pairs, key=lambda ab: not {file[p] for p in ab[0]} & {file[p] for p in ab[1]}):
+            left[0] -= 1
+            if left[0] < 0:   # shortcut: a big jump has too many ways; the pieces then join with the last step
+                return None
+            if (more := way([g for g in groups if g is not a and g is not b] + [a + b], want, left)) is not None:
+                return [(a, b), *more]
+
+    def join(a, b, t):
+        out.append([*next(((p, q) for p in a for q in b if file[p] == file[q]), (a[0], b[0])), t])
+        groups[:] = [g for g in groups if g is not a and g is not b] + [a + b]
+    for t, _, sizes in seen:
+        want = Counter({s: n for s, n in sizes})
+        groups += [[p] for p in order[sum(map(len, groups)):sum(s * n for s, n in sizes)]]
+        for a, b in way(groups, want, [3000]) or [] if want else []:
+            a, b = (next(g for g in groups if g[0] == k[0]) for k in (a, b))
+            join(a, b, t)
+    for i in range(len(teams)):
+        while len(mine := [g for g in groups if team[g[0]] == i]) > 1:
+            join(*mine[:2], seen[-1][0])
+    return out
+
+
+def atoms(x, source, result=None, teams=None):
+    """A run of a team structure: its atoms, what each stands on, which bonds hold and what did not fit. Without a result yet: what the run itself shows."""
+    result, start, how = result or {}, x['go_msg'], label(source, '')[1]
+    wrong, nodes, last = {}, {}, {}
+    for c in result.get('contacts') or []:
+        if not c['fits']:
+            wrong.setdefault(c['atom'], []).append(str(c['why'])[:300])
+    for i, it in x['items'].items():
+        runs = [[l['t0'], l['t1'], l['by'], it['level']] for l in it['log']]
+        gone = it['stage'] == 'cancelled'
+        if gone and not runs:   # given up before anybody began
+            continue
+        ends, h = [r[1] for r in runs], it.get('holder')
+        done = (it.get('landed') or ends[-1]) if it['stage'] == 'done' and ends else None
+        why = wrong.get(i) or ([str(it.get('open'))[:300]] if gone else [])
+        begun = min([*(r[0] for r in runs), *([it.get('begun') or time.time()] if h else [])], default=None)
+        on = [o for o in it.get('on') or [] if o in nodes]
+        again = last.get(it['place'])   # a stronger one takes the place of one that did not fit
+        born = begun or start
+        look = bool(re.match(r'(whole|look|surface|the laws)\b', it['place']))
+        if on and not again and not look and how != 'living' and not source.startswith('compound'):   # named by the one it stands on, and there from then on
+            born = min(born, nodes[on[-1]]['in'] or born)
+        nodes[i] = {'id': i, 'place': it['place'], 'name': it['place'].split(':')[-1], 'what': str(it['what'])[:400], 'note': str(it.get('note') or '')[:400], 'model': it['level'], 'born': born, 'runs': runs, 'on': on,
+                    'now': [it.get('begun') or start, h, it['level']] if h else None, 'in': done, 'gone': ends[-1] if gone else None, 'again': again, 'look': look,
+                    'wrong': [[ends[min(k, len(ends) - 1)] if ends else born, w] for k, w in enumerate(why)]}
+        last[it['place']] = i if gone else None
+    here = {n['place']: i for i, n in nodes.items() if not n['gone']}
+
+    def find(place):
+        """The atom that made this piece: the piece itself, what it is part of, or whoever changed its file."""
+        file, _, name = place.partition(':')
+        while name:
+            if f'{file}:{name}' in here:
+                return here[f'{file}:{name}']
+            name = name.rpartition('.')[0]
+        return here.get(place) or next((i for i in nodes if file in (x['items'][i].get('changed') or ())), None)
+    bonds = [[find(b['a']), find(b['b']), start + b['t'], b['fits']] for b in result.get('bonds') or []]
+    seen = result.get('molecules') or []
+    if teams and seen and not bonds:
+        order = [n['place'] for n in sorted(nodes.values(), key=lambda n: n['in'] or 9e99)]
+        bonds = [[here[a], here[b], start + t, True] for a, b, t in joins(teams, seen, order, {p: p.split(':')[0] for p in order})]
+    told = {k: result.get(k) for k in ('visible_passed', 'visible_n', 'hidden_passed', 'hidden_n', 'list_cost', 'left_open', 'stopped')} if result else None
+    return {'name': source, 'task': '', 'source': source, 'start': start, 'end': x.get('ended'), 'go': True, 'grown': '', 'nodes': [*nodes.values()], 'bonds': [b for b in bonds if b[0] and b[1] and b[0] != b[1]],
+            'molecules': [[start + m[0], m[1]] for m in seen], 'guess': bool(teams and not result.get('bonds')), 'laws': [str(l['law'])[:300] for l in result.get('laws') or []], 'result': told}
+
+
 def _key(x):
     return hashlib.sha1(f"{x.get('session')}|{x.get('board')}|{x.get('go_msg')}".encode()).hexdigest()[:12]
 
@@ -116,15 +211,21 @@ class Rounds:
         for top in self.folders:
             for d, sub, files in os.walk(top):
                 sub[:] = [s for s in sub if s not in SKIP and not os.path.isjunction(os.path.join(d, s))]
+                if os.path.basename(d) == 'state':   # a round of a free test, not a run
+                    continue
                 yield from (os.path.join(d, f) for f in files if f == 'stamp.json' or f.endswith('.json') and os.path.basename(d) == 'rounds')
 
     def look(self):
         for p in self.places():
+            source = '' if os.path.dirname(p) == STATE else os.path.basename(os.path.dirname(p))
+            how = label(source, '')[1]
+            scored = os.path.join(os.path.dirname(p), '..', '..', 'runs', source, 'result.json')   # comes later than the last change of the run itself
             try:
-                s = os.stat(p)
+                s = [os.stat(p), *([os.stat(scored)] if how != 'round' and os.path.isfile(scored) else [])]
             except OSError:
                 continue
-            if self.seen.get(p, (0,))[0] == (s.st_mtime_ns, s.st_size):
+            mark, at = [(q.st_mtime_ns, q.st_size) for q in s], max(q.st_mtime for q in s)
+            if self.seen.get(p, (0,))[0] == mark:
                 continue
             d = _read(p)
             if not isinstance(d, dict):
@@ -132,14 +233,19 @@ class Rounds:
             keys = set()
             for x in [d['round']] if isinstance(d.get('round'), dict) else d.get('plans', []):
                 try:
-                    k, r = _key(x), shape(x, '' if os.path.dirname(p) == STATE else os.path.basename(os.path.dirname(p)))
+                    k = _key(x)
+                    if how == 'round':
+                        r = shape(x, source)
+                    else:
+                        result = _read(scored) if s[1:] else None
+                        r = atoms(x, source, result, (_read(os.path.join(os.path.dirname(scored), 'run.json')) or {}).get('teams') if result else None)
                 except (KeyError, TypeError, AttributeError, ValueError) as e:   # a test version with other fields: say so, show the rest
                     print(f'{p}: a round could not be read: {e!r}', file=sys.stderr)
                     continue
                 keys.add(k)
                 r['here'] = p.endswith('stamp.json')
-                r['v'] = s.st_mtime
-                if k in self.all and (not r['here'] or self.all[k].get('v', 0) > s.st_mtime):   # a saved copy adds nothing to a round that is known
+                r['v'] = at
+                if k in self.all and (not r['here'] or self.all[k].get('v', 0) > at):   # a saved copy adds nothing to a round that is known
                     continue
                 with self.lock:
                     self.all[k] = r
@@ -154,7 +260,7 @@ class Rounds:
                         del self.all[k]
                 elif k in self.all:
                     self.all[k]['here'] = False
-            self.seen[p] = ((s.st_mtime_ns, s.st_size), keys)
+            self.seen[p] = (mark, keys)
 
     def watch(self):
         while True:
@@ -166,8 +272,13 @@ class Rounds:
 
     def list(self):
         with self.lock:
-            return sorted(({'key': k, 'v': r['v'], 'name': r['name'], 'task': r['task'], 'source': r['source'], 'start': r['start'], 'grown': r['grown'], 'jobs': sum(n['kind'] == 'job' for n in r['nodes']),
-                            'state': 'finished' if r['end'] else 'not started' if not r['go'] else 'stopped' if not r['here'] else 'running' if time.time() - r['v'] < QUIET else 'quiet'} for k, r in self.all.items()), key=lambda r: -r['start'])
+            all = [(k, r) for k, r in self.all.items() if r['source'] != 'state']   # kept from free tests by older viewers
+        out = []
+        for k, r in all:
+            name, how, group = label(r['source'], r['name'])
+            out.append({'key': k, 'v': r['v'], 'name': name, 'how': how if how == 'round' or 'laws' in r else 'round', 'group': group, 'start': r['start'],
+                        'state': 'finished' if r['end'] else 'not started' if not r['go'] else 'stopped' if not r['here'] else 'running' if time.time() - r['v'] < QUIET else 'quiet'})
+        return sorted(out, key=lambda r: -r['start'])
 
 
 def serve(rounds, port):
