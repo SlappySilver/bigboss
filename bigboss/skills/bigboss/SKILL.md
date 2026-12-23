@@ -67,7 +67,6 @@ And for the round:
   inside it out). The gate compares it after every job, whatever wrote there, and a change stops the round.
 - `lesson_tags`: this project's round prefixes, e.g. ["pt", "pp"]; `lessons`: how each printed lesson that touches this
   round was applied.
-- `effort` only where the round needs other than the defaults: scouts low, builders medium, auditors high.
 
 Run `G check plan.json` and fix what it refuses.
 

@@ -130,8 +130,7 @@ The token estimates were measured on 5.5 models.
 - Helpers are added by count: one Sonnet per waiting job, one Haiku per four tasks. At most 18 at once.
 - A round takes as long as its longest chain of jobs, however many helpers there are. So jobs have no audit of their own, and nothing
   is added on the way.
-- Each level runs at an effort: scouts low, builders medium, auditors high. A plan can set another. These defaults are a guess;
-  `round end` prints a row per helper for the ledger, so you can judge them.
+- Every helper runs at medium effort. `round end` prints a row per helper for the ledger, so you can judge them.
 - A fixed sleep of 30 seconds or more is refused in a round. Every helper is told to make slow commands finish sooner, and told
   again after a command over a minute (once a minute at most). This starts the gate once more per shell command: about 0.1 s
   on the author's PC.

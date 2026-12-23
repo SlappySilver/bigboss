@@ -38,8 +38,7 @@ def run(*args, stdin=None, words=True):
     return r.returncode, r.stdout + r.stderr
 
 
-def launch(desc, model, session=S, prompt='start', effort='default'):
-    effort = {'haiku': 'low', 'sonnet': 'medium', 'opus': 'high'}.get(model) if effort == 'default' else effort
+def launch(desc, model, session=S, prompt='start', effort='medium'):
     ti = {'description': desc, 'model': model, 'prompt': prompt, **({'effort': effort} if effort else {})}
     return run(stdin=json.dumps({'tool_name': 'Agent', 'session_id': session, 'tool_input': ti}))
 
@@ -240,7 +239,7 @@ ok('a session that is not in the mode is left alone', c == 0, o)
 # ---- the plan: tasks, no teams, no minutes
 for what, kw, word in (("without the user's words", {'words': ''}, 'words'), ('without a board', {'board': ''}, 'board'),
                        ('without a test copy', {'joined': ''}, 'joined'), ('without the real program', {'real': ''}, '"real" is empty'),
-                       ('with a real program that is no folder', {'real': REAL + '/nope'}, 'is no folder'), ('whose test copy is the real program', {'joined': REAL}, 'is the real program itself'), ('with an effort nobody knows', {'effort': {'opus': 'huge'}}, 'effort'),
+                       ('with a real program that is no folder', {'real': REAL + '/nope'}, 'is no folder'), ('whose test copy is the real program', {'joined': REAL}, 'is the real program itself'),
                        ('where a task waits for nobody known', {'tasks': T('A', after=['Z'])}, 'not a job of the round'),
                        ('with one name twice', {'tasks': T('A', 'a')}, 'taken'), ('with a task without a name', {'tasks': [{'what': 'x'}]}, 'own "id"'),
                        ('with a task that says nothing', {'tasks': [{'id': 'A'}]}, '"what" is empty'),
@@ -260,11 +259,12 @@ c, o = run('new', 'A', 'B', '--session', S)
 ok('`new` prints a plan to fill in: one line per task, no minutes to guess',
    [t['id'] for t in json.loads(o)['tasks']] == ['A', 'B'] and 'minutes' not in o and '"lesson_tags"' in o, o)
 
-P = plan(T('B', 'A') + T('C', after=['A']))   # A is listed second and goes first: C waits for it
+P = plan(T('B', 'A') + T('C', after=['A']), effort={'opus': 'high'})   # A is listed second and goes first: C waits for it
 c, o = run('check', P, '--session', S)
 ok('a good plan is charted', c == 0 and 'NOTHING MAY LAUNCH YET' in o, o)
 ok('the chart: every task, how helpers are added, what waits, and no guessed time',
    '| A | A is built |' in o and 'one Sonnet for every job' in o and 'C after A' in o and 'not measured yet' in o, o)
+ok('medium effort for every helper, whatever the plan says', '**Effort:** medium for every helper.' in o, o)
 ok('the chart names the model version each level is set to',
    '**Models:** Haiku = the Claude Code default, Sonnet = the Claude Code default, Opus = claude-opus-9-9.' in o, o)
 BOX = json.loads(next(l for l in o.splitlines() if l.startswith('{"questions"')))
@@ -315,14 +315,14 @@ ok('a working round is not started again under another name', c == 1 and 'ROUND 
 
 # ---- a launch
 for what, args, word in (('a longer name that only starts like a helper', ('Haiku-10: more', 'haiku'), 'not a helper'),
-                         ('the wrong model', ('Haiku-1', 'opus'), 'is haiku'), ('a helper nobody asked for', ('Sonnet-1', 'sonnet'), 'Haiku-1 (haiku, low)')):
+                         ('the wrong model', ('Haiku-1', 'opus'), 'is haiku'), ('a helper nobody asked for', ('Sonnet-1', 'sonnet'), 'Haiku-1 (haiku, medium)')):
     c, o = launch(*args)
     ok(f'{what}: blocked', c == 2 and word in o, o)
 c, o = launch('Haiku-1', 'haiku', effort='high')
 c2, o2 = launch('Haiku-1', 'haiku', effort=None)
-ok("another effort than the round's, or none: blocked, with the right one", c == c2 == 2 and 'effort low' in o and 'effort low' in o2, o + o2)
+ok("another effort than medium, or none: blocked, with the right one", c == c2 == 2 and 'effort medium' in o and 'effort medium' in o2, o + o2)
 c, o = run(stdin=json.dumps({'tool_name': 'Agent', 'session_id': S,
-                             'tool_input': {'description': 'Haiku-1', 'model': 'haiku', 'effort': 'low', 'subagent_type': 'fork'}}))
+                             'tool_input': {'description': 'Haiku-1', 'model': 'haiku', 'effort': 'medium', 'subagent_type': 'fork'}}))
 ok('a helper launched as a fork: blocked', c == 2 and 'fork' in o, o)
 os.rename(os.path.join(BOARD, 'RULES.md'), os.path.join(BOARD, 'off'))
 c, o = launch('Haiku-1', 'haiku')
@@ -931,7 +931,7 @@ unlock()
 on('tw')
 start(T('A', 'B', 'C', 'D', 'E'), sid='tw', name='tw')
 crew('tw')
-edit('tw', lambda x: x['men'].update({'Haiku-7': {'model': 'haiku', 'effort': 'low', 'state': 'working', 'told': True, 't': time.time()}}))
+edit('tw', lambda x: x['men'].update({'Haiku-7': {'model': 'haiku', 'state': 'working', 'told': True, 't': time.time()}}))
 launch('Haiku-2', 'haiku', 'tw')
 want = state('tw')['men']['Haiku-2']['for']
 o = run('take', 'Haiku-7', '--session', 'tw')[1]

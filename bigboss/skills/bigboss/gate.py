@@ -56,7 +56,6 @@ and every helper runs, with its own name (its brief holds the full commands):
 A plan: {"task": "<the round's name>", "words": "<the user's own words>", "board": "<folder of the round's notes, with RULES.md>",
 "real": "<folder of the real program>", "joined": "<folder of the test copy: only the changed files, under the paths they have in real>", "protected": [folders nobody may change; [] = none; "!<folder>" leaves one inside out], "lesson_tags": [optional words: check prints only the lessons whose round name starts with
 one or whose text holds one], "lessons": "<how each earlier lesson that touches this round was applied>",
-"effort": optional {"haiku"|"sonnet"|"opus": low|medium|high|xhigh|max},
 "tasks": [{"id", "what": "<what gets built>", "words": optional, "files": optional, "after": optional [ids]}]}.
 No teams, no head-counts and no minutes: nobody knows them before a scout has looked.
 
@@ -113,9 +112,7 @@ MAX_AGE = 6 * 3600   # a confirmed plan may be worked through for this long
 TOKENS_K = {'haiku': 130, 'sonnet': 190, 'opus': 250}
 # the after-chart box: its three questions are found by these words; the answers come only from the app
 BOX_Q = {'start': r'\bstart\b', 'memory': r'\bmemory\b', 'helpers': r'\bhelpers?\b'}
-EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
-# a starting guess (the owner's, 2026-12-21), to be judged from the ledger rows `round end` prints
-EFFORT = {'haiku': 'low', 'sonnet': 'medium', 'opus': 'high'}
+EFFORT = 'medium'   # every helper, whatever the model; no plan sets another (the owner, 2026-12-22)
 WASTE_MIN, WASTE_TOP = 1, 6   # a time waster is this many minutes or more; the biggest ones have to be explained
 CAUSES = ('prompt', 'plan', 'helper', 'machine', 'plugin')   # who can change it: the user's wording, the dispatcher's plan, a helper, the PC and its builds, this gate
 SLOW_MS, REMIND_MS, SLOW_GAP = 15000, 60000, 60   # a command this long is written down for the report; one this long earns the reminder too
@@ -670,7 +667,7 @@ def _report(x, name, t0, fresh, tag):
             + part('What else went wrong, and what changes', wrong) + part('Waiting for the next round', say['next'] + [_brief(f"{r['id']}: {r['what']}") for r in x.get('next', [])[:NEXT_MAX]]
                    + ([f"and {len(x['next']) - NEXT_MAX} more in {_notes(x, 'next', 'round', 'json')}"] if len(x.get('next', [])) > NEXT_MAX else [])) + f"\n**Your turn:** {say['your_turn'] or 'nothing.'}",
             '| round | helper | effort | jobs | min at work | tokens k |\n|---|---|---|---|---|---|\n'
-            + '\n'.join(f"| {name} | {p} | {x['men'][p]['effort']} | {', '.join(i for i, _ in js)} | {sum(m for _, m in js):.0f} | <n> |" for p, js in by.items())
+            + '\n'.join(f"| {name} | {p} | {EFFORT} | {', '.join(i for i, _ in js)} | {sum(m for _, m in js):.0f} | <n> |" for p, js in by.items())
             + chain)
 
 
@@ -1130,7 +1127,7 @@ def _clock(x, t0):
         return '', ''
     parts, chain = _spent(x, t0, x.get('ended', time.time()))
     whole = sum(parts.values()) or 1
-    by = {m: sum(l['min'] for it in x['items'].values() for l in it['log'] if x['men'][l['by']]['model'] == m) for m in EFFORT}
+    by = {m: sum(l['min'] for it in x['items'].values() for l in it['log'] if x['men'][l['by']]['model'] == m) for m in NAMES}
     line_all = sum(l['line'] for it in x['items'].values() for l in it['log']) / 60
     line = ' -> '.join(f"{e['id']} {e['stage']} {_min(e['min'])}" + (f" (+{_min(e['line'] / 60)} in line)" if e['line'] >= 6 else '') for e in chain)
     return ('\n**Where the time went** (what held up the end; adds up to the whole round):\n| What | Min | Share |\n|---|---|---|\n'
@@ -1178,9 +1175,6 @@ def judge(data):
         ('joined', 'the folder of the test copy, outside "real" or in a corner of it no build reads: it starts empty, and every built job puts only its changed files there')) if not str(data.get(k) or '').strip()]
     if not isinstance(data.get('protected'), list) or not all(isinstance(p, str) and p.strip(' !') for p in data['protected']):
         bad.append('"protected" is the list of folders nobody may change in this round: the user\'s own data, game dumps, the real program ([] = none; "!<folder>" leaves one inside out)')
-    eff = data.get('effort') or {}
-    if not isinstance(eff, dict) or any(m not in EFFORT or e not in EFFORTS for m, e in eff.items()):
-        bad.append(f'"effort" is {{"haiku"|"sonnet"|"opus": {"|".join(EFFORTS)}}}, or left out ({", ".join(f"{m} {e}" for m, e in EFFORT.items())})')
     items, wrong = _jobs(data['tasks'], {}, '')
     lost = [str(t.get('id')) for t in data['tasks'] if isinstance(t, dict) and 'steps' not in t]
     if lost:
@@ -1367,11 +1361,11 @@ def _crew(x):
             x['men'][i].update({'state': 'woken', 'told': False, 't': time.time(), 'late': False, 'for': pick()})
         for _ in range(n - len(rest)):
             i = f"{NAMES[m]}-{max([int(k.split('-')[1]) for k, h in x['men'].items() if h['model'] == m], default=0) + 1}"
-            x['men'][i] = {'model': m, 'effort': x['effort'][m], 'state': 'open', 'told': False, 't': time.time(), 'for': pick()}
+            x['men'][i] = {'model': m, 'state': 'open', 'told': False, 't': time.time(), 'for': pick()}
 
 
 def _open(x):
-    return ', '.join(f"{i} ({h['model']}, {h['effort']})" + (f" for {h['for']}" if h.get('for') else '') for i, h in x['men'].items() if h['state'] == 'open')
+    return ', '.join(f"{i} ({h['model']}, {EFFORT})" + (f" for {h['for']}" if h.get('for') else '') for i, h in x['men'].items() if h['state'] == 'open')
 
 
 def _orders(x, fresh=False):
@@ -1448,7 +1442,7 @@ def _left(x):
 def _pace():
     """Measured minutes per job and level: the average of the last 40 finished ones, any round."""
     t = _load('times.json')
-    return {m: sum(t[m][-40:]) / len(t[m][-40:]) if t.get(m) else None for m in EFFORT}
+    return {m: sum(t[m][-40:]) / len(t[m][-40:]) if t.get(m) else None for m in NAMES}
 
 
 def _live(st, session):
@@ -2137,7 +2131,7 @@ def check(plan_path, session):
     for it in items.values():
         it['words'] = it['words'] or str(data['words'])
     x = {'time': time.time(), 'plan': path, 'session': session, 'go': False, 'task': ' '.join(str(data['task']).split()), 'words': str(data['words']), 'board': near(data['board']),
-         'real': near(data['real']), 'joined': near(data['joined']), 'protected': guarded, 'items': items, 'men': {}, 'cap': AT_ONCE, 'effort': {**EFFORT, **(data.get('effort') or {})},
+         'real': near(data['real']), 'joined': near(data['joined']), 'protected': guarded, 'items': items, 'men': {}, 'cap': AT_ONCE,
          'box': _box_spec()}
     _crew(x)
     _save_stamp({'plans': plans + [x]})
@@ -2158,7 +2152,7 @@ def _chart(data, x):
     cell = lambda s: ' '.join(str(s).split()).replace('|', '/')
     items, pace, t = x['items'], _pace(), _load('times.json')
     waits = [f"{i} after {', '.join(it['after'])}" for i, it in items.items() if it['after']]
-    time_ = ('measured per job: ' + ', '.join(f'{NAMES[m]} {pace[m]:.0f} min ({len(t[m][-40:])} jobs)' for m in EFFORT)
+    time_ = ('measured per job: ' + ', '.join(f'{NAMES[m]} {pace[m]:.0f} min ({len(t[m][-40:])} jobs)' for m in NAMES)
              + '. The time left shows once the scouts have counted the jobs.') if all(pace.values()) else (
              'not measured yet for this way of working. The time left shows once the first jobs are finished.')
     return '\n'.join([f"## Round: {x['task']}", '| Task | What gets built |', '|---|---|', *(f"| {i} | {cell(it['what'])} |" for i, it in items.items()), '',
@@ -2169,7 +2163,7 @@ def _chart(data, x):
                       *([f"**Waits:** {'; '.join(waits)}."] if waits else []), f'**Time:** {time_}',
                       f"TOKENS: about {len(x['men']) * TOKENS_K['haiku'] / 1000:.1f}M for the scouts, then about {TOKENS_K['sonnet'] / 1000:.2f}M per job"
                       + (f" and {TOKENS_K['opus'] / 1000:.2f}M per auditor at the end" if _audits() else '') + ' (measured averages per helper; one that takes a second job costs less)',
-                      f"**Effort:** {', '.join(f'{m} {e}' for m, e in x['effort'].items())}.", _models(), _mem_line(),
+                      f'**Effort:** {EFFORT} for every helper.', _models(), _mem_line(),
                       f"**Lessons used:** {cell(data.get('lessons') or 'none on file')}"])
 
 
@@ -2418,8 +2412,8 @@ def launch(ti, sid):
                 return _refuse(_stopped(x))
             if h['model'] != model:
                 return _refuse(f"'{pid}' is {h['model']}, this launch asks for {model or 'no model'}. Launch it with model {h['model']}.")
-            if ti.get('effort') != h['effort']:
-                return _refuse(f"'{pid}' has effort {h['effort']}, this launch asks for {ti.get('effort') or 'none'}. Launch it with effort {h['effort']}.")
+            if ti.get('effort') != EFFORT:
+                return _refuse(f"'{pid}' has effort {EFFORT}, this launch asks for {ti.get('effort') or 'none'}. Launch it with effort {EFFORT}.")
             if not working:
                 return _refuse('the round is not locked. Run `gate.py round start --name <round>` first: nobody starts outside a round.')
             rm, mem, use = _load('ram.json'), _mem(), x.get('ram')
