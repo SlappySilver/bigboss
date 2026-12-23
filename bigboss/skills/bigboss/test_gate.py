@@ -14,9 +14,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 tmp = tempfile.mkdtemp(prefix='bigboss-test-')
 shutil.copy(os.path.join(HERE, 'gate.py'), tmp)
 GATE, S, fails = os.path.join(tmp, 'gate.py'), 'sess-1', []
-os.environ['ANTHROPIC_DEFAULT_OPUS_MODEL'] = 'claude-opus-9-9'   # the chart names it; the other two stay unset
-for k in ('HAIKU', 'SONNET'):
-    os.environ.pop(f'ANTHROPIC_DEFAULT_{k}_MODEL', None)
+os.environ.pop('CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS', None)
 os.environ['BIGBOSS_STATE'] = tempfile.mkdtemp(prefix='bb-test-state-')   # never the real state, and not inside the gate's folder
 import atexit   # a crashed run cleans up too
 atexit.register(lambda: [shutil.rmtree(d, ignore_errors=True) for d in (tmp, os.environ['BIGBOSS_STATE'])])
@@ -120,7 +118,9 @@ def state(sid=S):
 
 def start(tasks=None, sid=S, name='r', helpers='Unlimited', memory='Unlimited', **over):
     """A round, from the plan to the lock."""
-    shutil.rmtree(os.path.join(BOARD, 'jobs'), ignore_errors=True)
+    for d in (os.path.join(BOARD, 'jobs'), JOINED, JOINED + '_lanes', JOINED + '_work'):
+        shutil.rmtree(d, ignore_errors=True)
+    os.makedirs(JOINED)
     p = plan(tasks, name=f'{sid}.json', **{'lessons': 'x', **over})
     out = run('check', p, '--session', sid)[1]
     box(sid, helpers=helpers, memory=memory)
@@ -134,7 +134,7 @@ def crew(sid=S):
 
 def named(out):
     """The helpers a LAUNCH NOW line names."""
-    return re.findall(r'(\w+-\d+) \((\w+), \w+\)', ''.join(l for l in out.splitlines() if l.startswith('LAUNCH NOW')))
+    return re.findall(r'(\w+-\d+) \((\w+), \w+, [\w:-]+\)', ''.join(l for l in out.splitlines() if l.startswith('LAUNCH NOW')))
 
 
 def go_all(sid=S):
@@ -168,7 +168,28 @@ def hand_on(pid, sid=S, jobs=None):
     note(i, stage, [] if stage == 'scout' and jobs is None else jobs)
     if stage == 'build':
         run('join', pid, i, f'{i}.c', '--session', sid)
+        lane(i, f'{i}.c', f'made by {i}\n', sid)
+    if stage == 'merge':
+        run('bring', pid, i, '--session', sid)
+        return done(pid, i, sid, '--tests', tests_log())
     return done(pid, i, sid)
+
+
+def lane(i, name, text, sid=S):
+    """Write a file into the copy of the lane this job belongs to, as its builder would."""
+    x = state(sid)
+    p = os.path.join(x['joined'] + '_lanes', x['items'][i]['from'], name)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p, 'w') as f:
+        f.write(text)
+    return p
+
+
+def tests_log(code=0):
+    p = os.path.join(BOARD, 'merge.log')
+    with open(p, 'w') as f:
+        f.write(f'ran\nEXIT {code}\n')
+    return p
 
 
 def prove(sid=S):
@@ -195,7 +216,7 @@ def finish(sid=S, prove=True):
             x = state(sid)
             i = x['men'][p].get('item')
             if i:
-                order += [i] if x['items'][i]['stage'] in ('build', 'audit') else []
+                order += [i] if x['items'][i]['stage'] in ('build', 'audit', 'merge') else []
                 c, o2 = hand_on(p, sid)
                 assert c == 0, o2
             else:
@@ -212,7 +233,8 @@ def mem(free, total=64):
 
 ST = os.environ['BIGBOSS_STATE']
 JOINED = tempfile.mkdtemp(prefix='bb-test-joined-')
-atexit.register(lambda: shutil.rmtree(JOINED, ignore_errors=True))
+LANE = JOINED + '_lanes/A'   # the copy of task A's lane
+atexit.register(lambda: [shutil.rmtree(JOINED + e, ignore_errors=True) for e in ('', '_lanes', '_work')])
 REAL = tempfile.mkdtemp(prefix='bb-test-program-')
 atexit.register(lambda: shutil.rmtree(REAL, ignore_errors=True))
 
@@ -221,6 +243,8 @@ def T(*ids, **kw):
     return [{'id': i, 'what': f'{i} is built', 'items': 1, 'screen': False, **kw} for i in ids]
 
 
+FREE = lambda n: json.dump({'free': n}, open(os.path.join(ST, 'disk-test.json'), 'w'))
+FREE(99999)   # never the real disk: a full one is not a fault of the gate
 home = tempfile.mkdtemp(prefix='bb-test-home-')   # a stand-in home folder: the default state folder, never the real one
 os.makedirs(os.path.join(home, '.claude', 'bigboss-state'))
 json.dump({'total': 99999, 'free': 99999}, open(os.path.join(home, '.claude', 'bigboss-state', 'mem-test.json'), 'w'))
@@ -262,11 +286,10 @@ ok('`new` prints a plan to fill in: one line per task, no minutes to guess',
 P = plan(T('B', 'A') + T('C', after=['A']), effort={'opus': 'high'})   # A is listed second and goes first: C waits for it
 c, o = run('check', P, '--session', S)
 ok('a good plan is charted', c == 0 and 'NOTHING MAY LAUNCH YET' in o, o)
-ok('the chart: every task, how helpers are added, what waits, and no guessed time',
-   '| A | A is built |' in o and 'one Sonnet for every job' in o and 'C after A' in o and 'not measured yet' in o, o)
-ok('medium effort for every helper, whatever the plan says', '**Effort:** medium for every helper.' in o, o)
-ok('the chart names the model version each level is set to',
-   '**Models:** Haiku = the Claude Code default, Sonnet = the Claude Code default, Opus = claude-opus-9-9.' in o, o)
+chart = [l for l in o.splitlines() if l.startswith(('## Round', '**'))]
+ok('the chart is four lines: the tasks, what waits, the helpers, and no guessed time',
+   len(chart) == 4 and '**3 tasks**, each in its own lane: B, A, C. Waits: C after A.' in chart[1] and '1 Haiku to list the work' in chart[2] and 'not measured yet' in chart[3], o)
+ok('medium effort for every helper, whatever the plan says', 'All at medium effort.' in o, o)
 BOX = json.loads(next(l for l in o.splitlines() if l.startswith('{"questions"')))
 c, o2 = call('AskUserQuestion', **BOX)
 reworded = json.loads(json.dumps(BOX))
@@ -299,7 +322,7 @@ box(start='go.', memory='8 gigs max', helpers='no limit')
 tick('Which file first?', 'a.c')
 c, o = run('go', P, '--session', S)
 ok('a ticked box with Start is the go, with its limits, and another question after it does not spoil it',
-   c == 0 and '8 GB' in o and 'at once: 18' in o and '--name' in o, o)
+   c == 0 and '8 GB' in o and 'at once: 64' in o and '--name' in o, o)
 P2 = plan(T('X'), name='second.json')
 run('check', P2, '--session', S)
 c, o = run('go', P2, '--session', S)
@@ -315,7 +338,7 @@ ok('a working round is not started again under another name', c == 1 and 'ROUND 
 
 # ---- a launch
 for what, args, word in (('a longer name that only starts like a helper', ('Haiku-10: more', 'haiku'), 'not a helper'),
-                         ('the wrong model', ('Haiku-1', 'opus'), 'is haiku'), ('a helper nobody asked for', ('Sonnet-1', 'sonnet'), 'Haiku-1 (haiku, medium)')):
+                         ('the wrong model', ('Haiku-1', 'opus'), 'is haiku'), ('a helper nobody asked for', ('Sonnet-1', 'sonnet'), 'Haiku-1 (haiku, medium, general-purpose)')):
     c, o = launch(*args)
     ok(f'{what}: blocked', c == 2 and word in o, o)
 c, o = launch('Haiku-1', 'haiku', effort='high')
@@ -376,14 +399,14 @@ ok('the task that waits for A is scouted meanwhile: a look needs nobody', 'JOB C
 c, o = hand_on('Haiku-1', jobs=T('C1'))
 ok('nothing left to scout: the scout rests', c == 0 and 'RESTING: Haiku-1' in o, o)
 o = crew()
-ok('a task that is already done is over; C1 still waits for all of A, and no Opus is launched while there is something to build', not named(o) and state()['items']['B']['stage'] == 'done', o)
+ok('a task that is already done is over and gets its Opus at once; C1 still waits for all of A', named(o) == [('Opus-1', 'opus')] and state()['items']['B']['stage'] == 'done' and state()['items']['B-check']['of'] == ['B'], o)
 
 # ---- joining: the builder does it, one at a time for the same file, and no job counts as done before it
 note('A1', 'build')
 c, o = done('Sonnet-1', 'A1')
 ok('a built job that was not joined is not done', c == 1 and 'not joined yet' in o, o)
 c, o = run('join', 'Sonnet-2', 'A2', 'x.c', '--session', S)
-ok('the test copy is free: join at once', c == 0 and 'YOURS' in o and JOINED.replace(chr(92), '/') in o, o)
+ok('the lane copy is free: join at once', c == 0 and 'YOURS' in o and LANE.replace(chr(92), '/') in o, o)
 second = subprocess.Popen([sys.executable, GATE, 'join', 'Sonnet-1', 'A1', 'x.c', '--session', S], stdout=subprocess.PIPE, text=True)
 time.sleep(3)
 waits = second.poll() is None
@@ -407,10 +430,12 @@ c, o = call('SendMessage', to='a42ffe4279815cf3d', message='Work is waiting: run
 ok('a message to a helper inside a working round: allowed', c == 0, o)
 most, order, o = finish()
 x = state()
-ok('the round runs to the end by itself; the last job is the test copy as a whole', 'ALL JOBS ARE JOINED' in o and order[-1:] == ['WHOLE']
+ok('the round runs to the end by itself; the last job is a merge', 'ALL JOBS ARE JOINED' in o and order[-1].startswith('merge')
    and all(it['stage'] in ('done', 'split') for it in x['items'].values()), o + str(order))
-ok('the audits come when everything is built: one per task, by an Opus, and then the whole', order[-4:-1] == ['A-audit', 'B-audit', 'C-audit'] and x['items']['A-audit']['of'] == ['A1', 'A2', 'A3', 'A4']
-   and x['items']['B-audit']['of'] == ['B'] and all(x['items'][k]['log'][0]['by'].startswith('Opus') for k in order[-4:]), str(order))
+ok('every task is checked by an Opus once all of it is built, then merged; a lane without a change needs no merge',
+   x['items']['A-check']['of'] == ['A1', 'A2', 'A3', 'A4'] and order.index('A4') < order.index('A-check') < order.index('merge-1') < order.index('C1') < order.index('C-check') < order.index('merge-2')
+   and x['items']['merge-1']['lanes'] == ['A'] and x['items']['B-check']['landed'] and all(x['items'][k]['log'][0]['by'].startswith('Opus') for k in ('A-check', 'B-check', 'merge-1')), str(order))
+ok('the new program holds what the lanes made, and their copies are gone', open(os.path.join(JOINED, 'C1.c')).read() == 'made by C1\n' and not os.path.exists(os.path.join(JOINED + '_lanes', 'C')), str(os.listdir(JOINED)))
 ok('what waits is joined after what it waits for', 'C1' in order and order.index('C1') > order.index('A4'), str(order))
 ok('every job went through its levels', [l['by'][:4] for l in x['items']['A2']['log']] == ['Sonn'] and [l['by'][:4] for l in x['items']['A']['log']] == ['Haik'], str(x['items']['A2']))
 c, o = run('round', 'end', '--session', S)
@@ -421,18 +446,18 @@ c, o = run('lesson', '--round', 'r1', '--wrong', '', '--now', 'x')
 ok('a lesson without what went wrong: refused', c == 1, o)
 run('lesson', '--round', 'r1', '--wrong', 'started before the yes', '--now', 'wait for the reply')
 c, o = run('round', 'end', '--session', S)
-ok('round end prints the report and the ledger rows', c == 0 and '## Round r1: report' in o and '| A | done | 5 |' in o and '| C | done | 2 |' in o and '**Separate audits:** 4 at the end, by Opus.' in o
+ok('round end prints the report and the ledger rows', c == 0 and '## Round r1: report' in o and '| A | done | 5 |' in o and '| C | done | 2 |' in o and '**Checked by Opus:** 3 tasks, put into the new program in 2 merges.' in o
    and '- started before the yes -> wait for the reply' in o and '| r1 | Sonnet-1 | medium | A1, A4' in o, o)
-times = json.load(open(os.path.join(ST, 'times.json')))
+times = json.load(open(os.path.join(ST, 'times-lanes.json')))
 ok('the minutes per job were measured for every level', all(times.get(m) for m in ('haiku', 'sonnet', 'opus')), str(times))
 
 # ---- lessons
 c, o = run('check', plan(), '--session', S)
 ok('lessons exist, the plan does not answer them: refused, their rules shown, not their stories',
    c == 1 and 'wait for the reply' in o and 'started before the yes' not in o, o)
-json.dump({'haiku': [2, 4], 'sonnet': [10], 'opus': [20]}, open(os.path.join(ST, 'times.json'), 'w'))
+json.dump({'haiku': [2, 4], 'sonnet': [10], 'opus': [20]}, open(os.path.join(ST, 'times-lanes.json'), 'w'))
 c, o = run('check', plan(lessons='chart first'), '--session', S)
-ok('the plan answers the lessons: charted, with the measured minutes per job', c == 0 and 'Haiku 3 min (2 jobs), Sonnet 10 min (1 jobs), Opus 20 min' in o, o)
+ok('the plan answers the lessons: charted, with the measured minutes per job', c == 0 and 'Haiku 3 min, Sonnet 10 min, Opus 20 min per job, measured' in o, o)
 c, o = run('check', plan(lessons='x', lesson_tags=['other-']), '--session', S)
 ok('lesson_tags: only matching lessons printed, the rest counted', c == 0 and 'wait for the reply' not in o and 'other lessons not shown' in o and '[other-round]' in o, o)
 c, o = run('check', plan(lessons='x', lesson_tags=['reply']), '--session', S)
@@ -444,30 +469,30 @@ ok('the user-message hook prints one step line and nothing else', c == 0 and o.s
 
 # ---- the ticked number, and the count that follows the work
 o = start(T(*'ABCDEFGHI'), name='r2', helpers='4')
-ok('nine tasks: three scouts, one for every four', len(named(o)) == 3, o)
+ok('nine tasks: three scouts, one for every three', len(named(o)) == 3, o)
 go_all()
 for k in (1, 2, 3):
     hand_on(f'Haiku-{k}', jobs=T(*(f'p{k}{n}' for n in range(4))))
 o = crew()
 ok('twelve jobs wait and the box allows 4 at once: only the free place is filled', '12 to build' in o and ' 4 at work' in o, o)
 most, order, o = finish()
-ok('never more at once than ticked, and all of it gets done', most == 4 and 'ALL JOBS ARE JOINED' in o and len(order) == 12 + 9 + 1, f'{most} {len(order)} {o}')
+ok('never more at once than ticked, and all of it gets done', most == 4 and 'ALL JOBS ARE JOINED' in o and sum(not i.startswith('merge') for i in order) == 12 + 9, f'{most} {len(order)} {o}')
 unlock()
 start(T(*'ABCDEFGH'), name='r2b')
 go_all()
 hand_on('Haiku-1', jobs=T(*(f'q{n}' for n in range(30))))
 o = crew()
-ok('thirty jobs wait: the builders fill every place the app allows', len(named(o)) == 16 and ' 18 at work' in o, o)
+ok('thirty jobs wait: thirty builders, no other limit than the one of the app', len(named(o)) == 30 and ' 33 at work' in o, o)
 unlock()
 
 # ---- the time left comes from measured jobs only
 o = start(T('A'), name='r3', helpers='2')
 ok('while a task is not scouted nobody knows the time, and the gate says none', 'MIN LEFT' not in o, o)
 go_all()
-json.dump({'haiku': [2], 'sonnet': [10, 10], 'opus': [20]}, open(os.path.join(ST, 'times.json'), 'w'))
+json.dump({'haiku': [2], 'sonnet': [10, 10], 'opus': [20]}, open(os.path.join(ST, 'times-lanes.json'), 'w'))
 hand_on('Haiku-1', jobs=T('b1', 'b2', 'b3'))
 o = crew()
-ok('three jobs of 10 measured minutes on two places: about 20 minutes left, and the audits are named', 'ABOUT 20 MIN LEFT' in o and 'the audits at the end come on top' in o, o)
+ok('three jobs of 10 measured minutes on two places: about 20 minutes left, and the audits are named', 'ABOUT 20 MIN LEFT' in o and 'checking and merging come on top' in o, o)
 
 # ---- a helper that is gone, a job that cannot be done, a cancel
 go_all()
@@ -617,7 +642,7 @@ at = lambda m: end - (60 - m) * 60
 for i, stage, by, t0_, t1_, ready, line in (
         ('A', 'scout', 'Haiku-1', 1, 3, 0, 0), ('B', 'scout', 'Haiku-1', 3, 4, 3, 0),
         ('a1', 'build', None, 10, 14, 3, 0), ('a2', 'build', None, 10, 14, 3, 0), ('a3', 'build', None, 10, 45, 3, 5),
-        ('A-audit', 'audit', None, 45, 50, 45, 0), ('B-audit', 'audit', None, 45, 47, 45, 0), ('WHOLE', 'audit', None, 50, 55, 50, 0)):
+        ('A-check', 'audit', None, 45, 50, 45, 0), ('B-check', 'audit', None, 45, 47, 45, 0), ('merge-1', 'merge', None, 50, 55, 50, 0)):
     l = next(l for l in x['items'][i]['log'] if l['stage'] == stage)
     l.update(t0=at(t0_), t1=at(t1_), ready=at(ready), line=line * 60, min=t1_ - t0_ - line)
 json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
@@ -652,10 +677,10 @@ c, o = run('round', 'end', '--session', 'tt')
 ok('all explained: the round ends, and the explanations count as its lessons', c == 0 and '## Round tt: report' in o and '**What else went wrong, and what changes:** none.' in o, o)
 table = {m[0]: float(m[1]) for m in re.findall(r'^\| ([^|]+) \| ([\d.]+) \| \d+% \|$', o, re.M)}
 ok('where the time went: every part measured, and they add up to the 60 minutes',
-   abs(sum(table.values()) - 60) < 1 and table.get('building') == 30 and table.get('scouting') == 2 and table.get('the audits at the end') == 5
-   and table.get('waiting for a turn at the test copy') == 5 and table.get('waiting: a helper was not launched or woken yet') == 7
-   and table.get('before the first helper worked') == 1 and table.get('the last check of the whole') == 5, str(table))
-ok('the longest chain is named', 'A scout 2.0 -> a3 build 30 (+5.0 in line) -> A-audit audit 5.0 -> WHOLE audit 5.0' in o, o)
+   abs(sum(table.values()) - 60) < 1 and table.get('building') == 30 and table.get('scouting') == 2 and table.get('checking the lanes') == 5
+   and table.get('waiting for a turn at a shared file') == 5 and table.get('waiting: a helper was not launched or woken yet') == 7
+   and table.get('before the first helper worked') == 1 and table.get('merging into the new program') == 5, str(table))
+ok('the longest chain is named', 'A scout 2.0 -> a3 build 30 (+5.0 in line) -> A-check audit 5.0 -> merge-1 merge 5.0' in o, o)
 ok('the user is told which words cost time, and how to say it better',
    'You wrote "Make the menus nice"' in o and 'Better: "make the menus look like the start screen"' in o and 'You wrote "must be blue"' in o, o)
 on('tq')
@@ -677,7 +702,7 @@ st = json.load(open(os.path.join(ST, 'stamp.json')))
 x = [p for p in st['plans'] if p['session'] == 'tr'][-1]
 end = time.time()
 i, j = sorted(('b1', 'b2'), key=lambda k: x['items'][k]['log'][-1]['t1'])
-spans = {('A', 'scout'): (0, 1, 0), (i, 'build'): (1, 5, 1), (j, 'build'): (5, 9, 1), ('A-audit', 'audit'): (9, 11, 9), ('WHOLE', 'audit'): (11, 12, 11)}
+spans = {('A', 'scout'): (0, 1, 0), (i, 'build'): (1, 5, 1), (j, 'build'): (5, 9, 1), ('A-check', 'audit'): (9, 11, 9), ('merge-1', 'merge'): (11, 12, 11)}
 for (k, stage), (t0_, t1_, ready) in spans.items():
     l = next(l for l in x['items'][k]['log'] if l['stage'] == stage)
     l.update(t0=end - (12 - t0_) * 60, t1=end - (12 - t1_) * 60, ready=end - (12 - ready) * 60, line=0, min=t1_ - t0_)
@@ -694,7 +719,7 @@ unlock()
 on('tl')
 start(T('A', 'B') + T('C', after=['B']), sid='tl', name='tl')
 go_all('tl')
-hand_on('Haiku-1', 'tl', T('b1'))   # B goes first: C waits for it
+hand_on('Haiku-1', 'tl', T('b1', 'b2') + T('b3', after=['b1']))   # B goes first: C waits for it
 hand_on('Haiku-1', 'tl', T('a1'))
 hand_on('Haiku-1', 'tl', T('c1'))
 split = state('tl')['items']['B']['log'][-1]['t1']
@@ -702,12 +727,12 @@ time.sleep(1.2)
 got = go_all('tl')
 x = state('tl')
 who = {h['item']: p for p, h in x['men'].items() if h.get('item')}
-first, second = who['a1'], who['b1']
-run('join', first, 'a1', 'x.c', '--session', 'tl')
+first, second = who['b2'], who['b1']
+run('join', first, 'b2', 'x.c', '--session', 'tl')
 line = subprocess.Popen([sys.executable, GATE, 'join', second, 'b1', 'x.c', '--session', 'tl'], stdout=subprocess.PIPE, text=True)
 time.sleep(3)
-note('a1', 'build')
-done(first, 'a1', 'tl')
+note('b2', 'build')
+done(first, 'b2', 'tl')
 line.communicate(timeout=30)
 note('b1', 'build')
 done(second, 'b1', 'tl')
@@ -716,20 +741,20 @@ ok('a new job waits from the moment its scout is done', abs(b1[0]['ready'] - spl
 ok('the time in line at the test copy is measured', b1[0]['line'] >= 1, str(b1))
 go_all('tl')
 x = state('tl')
-c1 = next((p for p, h in x['men'].items() if h.get('item') == 'c1'), None)
+c1 = next((p for p, h in x['men'].items() if h.get('item') == 'b3'), None)
 if not c1:
     c1 = next(p for p, h in x['men'].items() if h['model'] == 'sonnet' and h['state'] == 'woken')
     run('take', c1, '--session', 'tl')
 ok('a job that waited for another is ready the moment that one is done', state('tl')['men'][c1]['ready'] == b1[0]['t1'], str(state('tl')['men'][c1]))
-tick(cancel_q('c1'), 'Yes', 'tl')
-run('cancel', 'c1', '--session', 'tl')
+tick(cancel_q('b3'), 'Yes', 'tl')
+run('cancel', 'b3', '--session', 'tl')
 shift('tl', **{c1.replace('-', '_'): 12})
-done(c1, 'c1', 'tl')
+done(c1, 'b3', 'tl')
 finish('tl')
 note_ = '<task-notification><summary>Background command "make it shiny" completed</summary></task-notification>'
 said(note_, 'tl')
 c, o = run('round', 'end', '--session', 'tl')
-ok('work on a job that was cancelled is a time waster', '12 min of helper time: c1 was cancelled while' in o, o)
+ok('work on a job that was cancelled is a time waster', '12 min of helper time: b3 was cancelled while' in o, o)
 c, o = run('waste', 'W1', '--cause', 'prompt', '--why', 'x', '--now', 'y', '--quote', 'make it shiny', '--say', 'z', '--session', 'tl')
 ok("a notice the app writes is not the user's wording", c == 1 and 'did not write that' in o, o)
 said('make it shiny', 'tl')
@@ -767,14 +792,14 @@ def builds(*jobs, sid='tj'):
 
 
 builds('j1', 'j2', 'j3', 'j4', 'j5')
-os.makedirs(os.path.join(JOINED, 'src'), exist_ok=True)
+os.makedirs(os.path.join(LANE, 'src'), exist_ok=True)
 o = join('j1')
 ok('a join that names no file: refused', o and 'JOIN REFUSED' in o and 'name every file' in o, str(o))
 o, o2, o3 = join('j1', '../x.c'), join('j1', 'nowhere/x.c'), join('j1', 'src/*.c')
-ok('a file outside the test copy, in a folder it does not have, or a pattern: refused', all('is no place in the test copy' in str(q) for q in (o, o2, o3)), f'{o} {o2} {o3}')
+ok('a file outside the test copy, in a folder it does not have, or a pattern: refused', all('is no place in the lane copy' in str(q) for q in (o, o2, o3)), f'{o} {o2} {o3}')
 o, o2 = join('j1', 'src/a.c', 'b.c'), join('j2', 'src/c.c')
 ok('two jobs with different files join side by side', 'YOURS' in str(o) and 'YOURS' in str(o2) and 'j1' in str(o2), f'{o} {o2}')
-o = join('j3', os.path.join(JOINED, 'SRC' if WIN else 'src'), wait=3)
+o = join('j3', os.path.join(LANE, 'SRC' if WIN else 'src'), wait=3)
 ok('a folder that holds a file somebody has: it waits', o is None, str(o))
 o = join('j4', 'src/d.c', wait=3)
 ok('first come, first served: a later one does not pass the one in line for the same place', o is None, str(o))
@@ -865,7 +890,7 @@ for n in range(1, 7):
 c, o = run('round', 'end', '--session', 'tj', '--nothing-lost', 'test')
 ok('the task is reported as done once its open point is closed', c == 0 and '| A | done |' in o and 'not done' not in o, o)
 ok('the report shows the time in line over all helpers, and no sentence ends in two full stops',
-   c0 == 1 and '5.0 min of helper time: waiting for a turn' in o0 and '5.0 min of it in line for a file' in o and 'a sentence.\n   - **Next time:** another.\n' in o and '..' not in o.split('**Time wasters:**')[1].split('**Your')[0], o0 + o)
+   c0 == 1 and '5.0 min of helper time: waiting for a turn' in o0 and '5.0 min of it in line for a shared file' in o and 'a sentence.\n   - **Next time:** another.\n' in o and '..' not in o.split('**Time wasters:**')[1].split('**Your')[0], o0 + o)
 unlock()
 # ---- round pt18 (2026-12-22): 28 faults of the gate itself
 def edit(sid, change):
@@ -875,8 +900,9 @@ def edit(sid, change):
     json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
 
 
-def write(name, text):
-    with open(os.path.join(JOINED, name), 'w') as f:
+def write(name, text, root=LANE):
+    os.makedirs(root, exist_ok=True)
+    with open(os.path.join(root, name), 'w') as f:
         f.write(text)
 
 
@@ -899,7 +925,7 @@ edit('tj', lambda x: x['turns']['q3'].update(t=time.time() - 700))
 write('x.c', 'new')
 join('q2', 'x.c', wait=5)
 o = crew('tj')
-os.utime(os.path.join(JOINED, 'x.c'), (time.time() - 660,) * 2)
+os.utime(os.path.join(LANE, 'x.c'), (time.time() - 660,) * 2)
 join('q2', 'x.c', wait=5)
 o2, o3 = crew('tj'), crew('tj')
 ok('ten minutes without a change in files others wait for: the dispatcher is told once; a changed file is a sign of life',
@@ -1038,16 +1064,18 @@ join('l1', 'x.c')
 edit('tj', lambda x: x['men'][x['items']['l1']['holder']].update(t=time.time() - 3600, line=3000))
 closed('l1')
 l = item('l1')['log'][-1]
-ok('waiting in line is not counted as work', 9 <= l['min'] <= 11 and l['line'] == 3000 and json.load(open(os.path.join(ST, 'times.json')))['sonnet'][-1] < 11, str(l))
+ok('waiting in line is not counted as work', 9 <= l['min'] <= 11 and l['line'] == 3000 and json.load(open(os.path.join(ST, 'times-lanes.json')))['sonnet'][-1] < 11, str(l))
 # 17: the last check
 with open(os.path.join(BOARD, 'jobs', 'l1.build.md'), 'w') as f:
     f.write('RESULT: done\nNOT VERIFIED: the look in the game')
 os.path.exists(os.path.join(BOARD, 'jobs', 'l1.audit.md')) and os.remove(os.path.join(BOARD, 'jobs', 'l1.audit.md'))
 closed('l2', '--nothing', 'x')
-run('audits', 'off')
+finish('tj')
+with open(os.path.join(BOARD, 'jobs', 'A-check.audit.md'), 'w') as f:
+    f.write('RESULT: done\nNOT VERIFIED: the look in the game')
 crew('tj')
 p = os.path.join(BOARD, 'jobs', 'WHOLE.open.md')
-ok('the main session gets one list of everything that was not proven', os.path.isfile(p) and 'l1: the look in the game' in open(p).read(), os.path.isfile(p) and open(p).read() or 'no list')
+ok('the main session gets one list of everything that was not proven', os.path.isfile(p) and 'A-check: the look in the game' in open(p).read(), os.path.isfile(p) and open(p).read() or 'no list')
 unlock()
 
 # 13: the lock is shared by every session; 23: short commands; 26: the id
@@ -1169,37 +1197,467 @@ part = o2.split('Waiting for the next round')[1]
 ok('the round runs to its end; the report names twelve finds and where the others are', 'ALL JOBS ARE JOINED' in o and 'f0: change f0' in part and 'f12' not in part and 'and 2 more in' in part, o + o2)
 ok('the finds are kept in a file', [r['id'] for r in json.load(open(os.path.join(BOARD, 'jobs', 'next.round.json')))] == [f'f{k}' for k in range(14)])
 unlock()
-# ---- who audits at the end (2026-12-22)
+# ---- lanes: everybody stays in theirs, one merge at a time (2026-12-22)
+def nap():
+    time.sleep(1.1)   # two clocks that have to differ
+
+
+def job(pid, sid='ow'):
+    return state(sid)['men'][pid].get('item')
+
+
 on('ow')
-start(T('A', 'B'), sid='ow', name='ow1')
-c, o = run('audits', 'off')
+put_ = lambda name, text: open(os.path.join(REAL, name), 'w').write(text)
+put_('shared.c', 'one\ntwo\nthree\n')
+start(T('A', 'B', 'C') + T('D', after=['A']), sid='ow', name='ow1')
 go_all('ow')
-hand_on('Haiku-1', 'ow', [row('w1', 9, screen=True)])
-hand_on('Haiku-1', 'ow')
-[hand_on(p, 'ow') for p in go_all('ow')]
-o2 = crew('ow')
-t = open(os.path.join(BOARD, 'jobs', 'WHOLE.open.md')).read()
-ok('audits off: no Opus at all, the main session is told that it is the only check', c == 0 and 'OFF' in o and not named(o2) and 'STEP 7' in o2 and 'nobody but their builders' in o2 and not any(h['model'] == 'opus' for h in state('ow')['men'].values()), o + o2)
-ok('and it gets what nobody clicked through, and what only a scout called done', 'w1: the user sees or clicks it' in t and 'B: a scout says it was done already' in t, t)
-prove('ow')
-c, o = report('ow')
-ok('the report says that nobody else audited', c == 0 and '**Separate audits:** none;' in o, o)
-c, o = run('check', plan(T('A'), name='ow.json', lessons='x'), '--session', 'ow')
-c2, o2 = run('audits', 'on')
-c3, o3 = run('check', plan(T('A'), name='ow.json', lessons='x'), '--session', 'ow')
-ok('the chart says who audits, on and off', 'separate auditors are off on this PC' in o and 'ON' in o2 and 'separate Opus auditors check it' in o3, o + o2 + o3)
-start(T('A'), sid='ow', name='ow2')
-go_all('ow')
-hand_on('Haiku-1', 'ow', T(*(f'n{k}' for k in range(12))))
-[hand_on(p, 'ow') for p in go_all('ow')]
-o = crew('ow')
-x = state('ow')
-ok('twelve jobs of one task: two auditors side by side, ten and two', named(o) == [('Opus-1', 'opus'), ('Opus-2', 'opus')] and [len(it['of']) for it in x['items'].values() if 'of' in it] == [10, 2], o)
+for t in 'ABCD':
+    p = next(p for p, h in state('ow')['men'].items() if h.get('item') == t)
+    hand_on(p, 'ow', T(*(f'{t.lower()}{k}' for k in ((1, 2) if t == 'A' else (1,)))))
 got = go_all('ow')
-ok('an auditor reads which jobs, their notes, and that nobody builds after it', all(w in got['Opus-1'] for w in ('n0, n1', 'n0.build.md', 'nobody builds after you')), got['Opus-1'])
-note('A-audit', 'audit', T('late'))
-c, o = done('Opus-1', 'A-audit', 'ow')
-ok('it cannot put new jobs on the list', c == 1 and 'takes no new jobs' in o, o)
+who = {job(p): p for p in got}
+ok('one Sonnet for every part of every lane that may start; D waits for all of A', sorted(who) == ['a1', 'a2', 'b1', 'c1'], str(who))
+c, o = run('pin', who['a1'], 'a1', 'the table starts at 0x40', '--session', 'ow')
+c2, o2 = run('pin', who['a1'], 'a1', '', '--session', 'ow')
+got = [run('take', who[i], '--session', 'ow')[1] for i in ('a2', 'b1')]
+ok('a pin is shown to its lane, and to nobody else', c == 0 and c2 == 1 and 'PINNED by a1: the table starts at 0x40' in got[0] and 'PINNED' not in got[1], o + o2 + str(got))
+c, o = call('Bash', command=f'python "C:/Users/x/.claude/skills/bigboss/gate.py" pin {who["a1"]} a1 "x" --session ow')
+c2, o2 = call('Bash', command='python "C:/Users/x/.claude/skills/bigboss/gate.py" bring Opus-1 merge-1 --session ow')
+ok('a helper may run `pin` and `bring`', c == c2 == 0, o + o2)
+
+
+def build(i, text, sid='ow', name='shared.c'):
+    p = holder(i, sid)
+    run('join', p, i, name, '--session', sid)
+    lane(i, name, text, sid)
+    note(i, 'build')
+    return done(p, i, sid)
+
+
+c, o = build('a1', 'one\nfrom a1\ntwo\nthree\n')
+ok('nothing left in its lane: a builder rests, though another lane has work', 'REST' in o and 'your lane' in o, o)
+ok('no check while a part of the lane is open', not any('of' in it for it in state('ow')['items'].values()))
+build('a2', 'one\nfrom a1\ntwo\nfrom a2\nthree\n')
+got = go_all('ow')
+ok('the lane is built: one Opus checks it, in the copy of the lane, with the notes of its builders and a time', list(got) == ['Opus-1'] and all(w in got['Opus-1'] for w in ('JOB A-check', LANE.replace(chr(92), '/'), 'a1.build.md', 'a2.build.md', '15 minutes', 'no `join`')), str(got))
+note('A-check', 'audit', T('late'))
+c, o = done('Opus-1', 'A-check', 'ow')
+c2, o2 = run('join', 'Opus-1', 'A-check', 'x.c', '--session', 'ow')
+os.remove(os.path.join(BOARD, 'jobs', 'A-check.jobs.json'))
+ok('a check puts no new jobs on the list, and does not join', c == c2 == 1 and 'takes no new jobs' in o and 'only a builder joins' in o2, o + o2)
+c, o = hand_on('Opus-1', 'ow')
+ok('nobody merges: who checked goes on and merges', c == 0 and 'JOB merge-1' in o and 'A in ' in o and ' bring Opus-1 merge-1' in o, o)
+build('b1', 'one\ntwo\nthree\nfrom b1\n')
+got = go_all('ow')
+ok('the next lane gets an Opus of its own', job('Opus-2') == 'B-check', str(got))
+c, o = hand_on('Opus-2', 'ow')
+ok('somebody is merging: checked, on the board, and that Opus ends its turn', 'REST' in o and state('ow')['items']['B-check']['stage'] == 'done' and state('ow')['items']['merge-1']['lanes'] == ['A'], o)
+build('c1', 'one\ntwo\nthree\n', name='c.c')
+go_all('ow')
+[run('take', p, '--session', 'ow') for p, h in state('ow')['men'].items() if h['state'] == 'woken']
+p = holder('C-check', 'ow')
+c, o = hand_on(p, 'ow')
+ok('never two merges at the same time', 'REST' in o and sum(it['stage'] == 'merge' for it in state('ow')['items'].values()) == 1, o)
+
+# the merge has to prove itself
+note('merge-1', 'merge')
+M = lambda i, *a: done('Opus-1', i, 'ow', *a)
+c, o = M('merge-1')
+c2, o2 = M('merge-1', '--tests', tests_log())
+c3, o3 = run('bring', 'Opus-2', 'merge-1', '--session', 'ow')
+ok('no test log, or a lane that is not in the new program: refused; so is a helper that does not hold the merge', c == c2 == c3 == 1 and '--tests' in o and 'shared.c is missing' in o2 and 'BRING REFUSED' in o3, o + o2 + o3)
+c, o = run('bring', 'Opus-1', 'merge-1', '--session', 'ow')
+old = tests_log()
+os.utime(old, (time.time() - 900,) * 2)
+c2, o2 = M('merge-1', '--tests', old)
+c3, o3 = M('merge-1', '--tests', tests_log(1))
+ok('the files are put in; tests from before the merge, or that failed: refused', c == 0 and '1 files put into' in o and 'Nothing to merge by hand' in o and c2 == c3 == 1 and 'older than this merge' in o2 and 'EXIT 1' in o3, o + o2 + o3)
+nap()
+c, o = M('merge-1', '--tests', tests_log())
+ok('the next merge takes every checked lane together', c == 0 and 'JOB merge-2' in o and state('ow')['items']['merge-2']['lanes'] == ['B', 'C'], o)
+ok('A is in: its copy is gone, and D may start', not os.path.exists(LANE) and state('ow')['items']['A-check']['landed'] and any(m == 'sonnet' for _, m in named(crew('ow'))), crew('ow'))
+got = go_all('ow')
+ok('the file is merged by hand when two lanes changed it, and D reads what A made', 'JOB d1' in str(got) and JOINED.replace(chr(92), '/') in str(got), str(got))
+c, o = run('bring', 'Opus-1', 'merge-2', '--session', 'ow')
+c2, o2 = run('bring', 'Opus-1', 'merge-2', '--session', 'ow')
+ok('two lanes changed the same file: it is named, with both sides and the original, and nothing is written over', c == 0 and 'BY HAND' in o and 'shared.c: B has' in o and 'from A' in o and '1 files put into' in o and 'from a1' in open(os.path.join(JOINED, 'shared.c')).read(), o)
+ok('run twice: nothing is put in again', '0 files put into' in o2, o2)
+keep = open(os.path.join(JOINED, 'c.c'), 'rb').read()
+lc = os.path.join(JOINED + '_lanes', 'C', 'c.c')
+open(lc, 'wb').write(b'\0picture of C')
+open(os.path.join(JOINED, 'c.c'), 'wb').write(b'\0another picture')
+note('merge-2', 'merge')
+c, o = M('merge-2', '--tests', tests_log())
+ok('a picture or model of a lane that is not the one in the new program: refused', c == 1 and 'C: c.c is not the file of this lane' in o, o)
+open(lc, 'wb').write(keep)
+open(os.path.join(JOINED, 'c.c'), 'wb').write(keep)
+note('merge-2', 'merge')
+write('shared.c', 'one\ntwo\nthree\nfrom b1\n', JOINED)
+c, o = M('merge-2', '--tests', tests_log())
+write('shared.c', 'one\nfrom a1\ntwo\nfrom a2\nthree\n', JOINED)
+c2, o2 = M('merge-2', '--tests', tests_log())
+ok('lines of a lane that was in before, or of one that comes in, are gone: refused, and they are named', c == c2 == 1 and 'A: shared.c: from a1' in o and 'B: shared.c: from b1' in o2, o + o2)
+
+# a lane that breaks the program
+c, o = M('merge-2', '--tests', tests_log(), '--back', 'C')
+c2, o2 = M('merge-2', '--tests', tests_log(), '--back', 'Z', '--not', 'x')
+write('shared.c', 'one\nfrom a1\ntwo\nfrom a2\nthree\nfrom b1\n', JOINED)
+c3, o3 = M('merge-2', '--tests', tests_log(), '--back', 'C', '--not', 'the menu crashes')
+ok('sent back without a reason, a lane that is not in this merge, or its files still in: refused', c == c2 == c3 == 1 and '--not' in o and 'Z is not one' in o2 and 'still in the new program: c.c' in o3, o + o2 + o3)
+os.remove(os.path.join(JOINED, 'c.c'))
+c, o = M('merge-2', '--tests', tests_log(), '--back', 'C', '--not', 'the menu crashes')
+x = state('ow')
+ok('the broken lane is on the board again, the other one is in', c == 0 and x['items']['C-check-again']['stage'] == 'audit' and 'the menu crashes' in x['items']['C-check-again']['what'] and x['items']['B-check']['landed']
+   and not x['items']['C-check'].get('landed') and x['items']['merge-2']['lanes'] == ['B'] and os.path.exists(os.path.join(JOINED + '_lanes', 'C', 'c.c')), o)
+build('d1', 'one\nfrom a1\ntwo\nfrom d1, in the place of a2\nthree\n')   # D began from what A made, before B was in
+go_all('ow')
+[run('take', p, '--session', 'ow') for p, h in state('ow')['men'].items() if h['state'] == 'woken']
+got = [hand_on(holder(i, 'ow'), 'ow')[1] for i in ('D-check', 'C-check-again')]
+p = holder('merge-3', 'ow')
+c, o = run('bring', p, 'merge-3', '--session', 'ow')
+note('merge-3', 'merge')
+write('shared.c', 'one\nfrom a1\ntwo\nfrom d1, in the place of a2\nthree\nfrom b1\n', JOINED)
+c2, o2 = done(p, 'merge-3', 'ow', '--tests', tests_log())
+ok('D began before B was in: merged by hand; what D took out of A, which it was built on, may go', 'shared.c: D has' in o and 'from B' in o and c2 == 0, o + o2)
+most, order, o = finish('ow')
+c, o2 = report('ow')
+x = state('ow')
+ok('the repaired lane goes in with a later merge, and the round ends', x['items']['C-check-again']['landed'] and c == 0 and '4 tasks, put into' in o2 and '| C | done |' in o2, o + o2)
+unlock()
+os.remove(os.path.join(REAL, 'shared.c'))
+[os.remove(os.path.join(JOINED, n)) for n in ('shared.c', 'c.c') if os.path.exists(os.path.join(JOINED, n))]
+
+# a builder that needs another job: what works is in, the rest waits for whoever is last
+builds('w1', 'w2', 'w3')
+p = holder('w1')
+join('w1', 'half.c')
+write('half.c', 'the half that works\n')
+note('w1', 'build')
+c, o = done(p, 'w1', 'tj', '--after', 'w2')
+x = state('tj')
+ok('it joins what works and hands the rest back; its files are free again', c == 0 and x['items']['w1']['stage'] == 'build' and not holder('w1') and x['items']['w1']['after'] == ['w2'] and not x['turns'].get('w1')
+   and x['joins'][-1]['job'] == 'w1', o)
+closed('w3', '--nothing', 'x')
+note('w2', 'build')
+q = holder('w2')
+c, o = done(q, 'w2', 'tj', '--nothing', 'x')
+ok('whoever finishes what it waited for goes on with it', 'JOB w1' in o and holder('w1') == q and 'w1.build.md' in o, o)
+unlock()
+
+# two tasks that need each other
+on('ci')
+start(T('A', 'B'), sid='ci', name='ci')
+go_all('ci')
+hand_on('Haiku-1', 'ci', T('p1', 'p2'))
+note('B', 'scout', T('q1', after=['p1'], before=['p2']))
+c, o = done('Haiku-1', 'B', 'ci')
+ok('a part of A before a part of B before another part of A: refused, with the way out', c == 1 and 'circle' in o and '--open' in o, o)
+unlock()
+
+# ---- audit run 1
+def lanes3(sid, **kw):
+    """Three tasks with two parts each, every part with its builder."""
+    on(sid)
+    start(T('A', 'B', 'C'), sid=sid, name=sid, **kw)
+    go_all(sid)
+    for t in 'abc':
+        hand_on('Haiku-1', sid, T(f'{t}1', f'{t}2'))
+    go_all(sid)
+
+
+def checked(t, sid):
+    """Bring a lane to its check, and the check to an Opus."""
+    for i in (f'{t.lower()}1', f'{t.lower()}2'):
+        if item(i, sid)['stage'] == 'build':
+            hand_on(holder(i, sid), sid)
+    go_all(sid)
+    [run('take', p, '--session', sid) for p, h in state(sid)['men'].items() if h['state'] == 'woken']
+    return holder(f'{t}-check', sid)
+
+
+put_('gone.c', 'one\ntwo\n')
+put_('back.c', 'the original\n')
+lanes3('a1')
+hand_on(holder('a1', 'a1'), 'a1')
+tick(cancel_q('A'), 'Yes', 'a1')
+c, o = run('cancel', 'A', '--session', 'a1')
+ok('a cancelled task: what was built of it is not checked or merged', c == 0 and item('a1', 'a1')['stage'] == 'cancelled' and 'A-check' not in state('a1')['items'] and 'TOO LATE' not in o, o)
+lane('b1', 'gone.c', 'one\ntwo\nfrom B\n', 'a1')
+lane('c1', '_deleted.txt', 'gone.c\n', 'a1')
+p = checked('B', 'a1')
+note('B-check', 'audit')
+c, o = done(p, 'B-check', 'a1', '--owner', 'red or blue')
+ok('a question for the user does not hold the lane up', c == 0 and 'JOB merge-1' in o and 'waits for the user: red or blue' in item('B-check', 'a1')['open'], o)
+for a in ('merge-1', 'B', 'B-check'):
+    tick(cancel_q(a), 'Yes', 'a1')
+c, o = run('cancel', 'merge-1', '--session', 'a1')
+c2, o2 = run('cancel', 'B', '--session', 'a1')
+ok('a merge cannot be cancelled; a task that is being merged is too late, and that is said', c == 1 and 'only puts B together' in o and c2 == 0 and 'TOO LATE for B' in o2, o + o2)
+q = checked('C', 'a1')
+hand_on(p, 'a1')
+c, o = run('amend', 'C-check', '--covered-by', 'B-check', '--session', 'a1')
+run('release', q, '--session', 'a1')
+c2, o2 = run('amend', 'C-check', '--covered-by', 'B-check', '--session', 'a1')
+ok('nobody else did a check', c == c2 == 1 and 'nobody else did a check' in o2, o + o2)
+q = next(iter(go_all('a1')))
+hand_on(q, 'a1')
+q = holder('merge-2', 'a1')
+c, o = run('bring', q, 'merge-2', '--session', 'a1')
+note('merge-2', 'merge')
+c2, o2 = done(q, 'merge-2', 'a1', '--tests', tests_log())
+os.remove(os.path.join(JOINED, 'gone.c'))
+c3, o3 = done(q, 'merge-2', 'a1', '--tests', tests_log())
+ok('one lane takes a file out that another changed: named, and refused until it is one or the other', 'one lane takes it out' in o and c2 == 1 and 'not both' in o2 and c3 == 0, o + o2 + o3)
+finish('a1')
+unlock()
+
+lanes3('a2')
+lane('a1', 'back.c', 'changed by A\n', 'a2')
+p = checked('A', 'a2')
+hand_on(p, 'a2')
+hand_on(p, 'a2')
+lane('b1', 'back.c', 'the original\n', 'a2')
+p = checked('B', 'a2')
+c, o = hand_on(p, 'a2')
+nap()
+run('bring', p, 'merge-2', '--session', 'a2')
+note('merge-2', 'merge')
+write('back.c', 'the original\n', JOINED)
+c2, o2 = done(p, 'merge-2', 'a2', '--tests', tests_log())
+os.remove(os.path.join(JOINED, 'back.c'))
+c3, o3 = done(p, 'merge-2', 'a2', '--tests', tests_log(), '--dropped', 'A had it wrong')
+ok('a lane may put a file back to what it was: the new program then does not hold it', c == 0 and 'JOB merge-2' in o and c2 == 1 and 'same as the original' in o2 and c3 == 0, o + o2 + o3)
+unlock()
+os.makedirs(JOINED + '_lanes/A', exist_ok=True)
+c, o = run('check', plan(T('A'), name='old.json', lessons='x'), '--session', 'a2')
+shutil.rmtree(JOINED + '_lanes')
+ok('lane copies of an earlier round: no chart on top of them', c == 1 and 'earlier round' in o, o)
+[os.remove(os.path.join(REAL, n)) for n in ('gone.c', 'back.c')]
+
+# ---- audit run 2
+on('b2')
+readme = os.path.join(HERE, '..', '..', '..', 'README.md')
+if os.path.isfile(readme):
+    cmds = {w for l in open(readme, encoding='utf8') if l.startswith('| `') and 'test_gate' not in l for w in re.findall(r'`(\w+)', l.split('|')[1])} - {'off', 'session', 'schedule', 'agents', 'protected'}
+    no = [w for w in sorted(cmds) if call('Bash', 'b2', command=f'python "C:/Users/x/.claude/skills/bigboss/gate.py" {w} --session b2')[0]]
+    ok('every command of the README may be run with the mode on', len(cmds) > 20 and 'report' in cmds and not no, f'{no} of {sorted(cmds)}')
+own = tempfile.mkdtemp(prefix='bb-test-own-').replace(chr(92), '/')
+atexit.register(lambda d=own: shutil.rmtree(d, ignore_errors=True))
+os.makedirs(own + '/new')
+start(T('A', 'B'), sid='b2', name='b2', joined=own + '/new', protected=[own, '!' + own + '/new'])
+go_all('b2')
+hand_on('Haiku-1', 'b2', T('m1', addon='Blender'))
+hand_on('Haiku-1', 'b2', T('s1', screen=True))
+o = ''.join(go_all('b2').values())
+c = [call('Write', 'b2', file_path=f'{own}/{n}/x.c', content='x')[0] for n in ('new_lanes/A', 'new_work/m1', 'other')]
+ok('the lanes and work copies beside an open folder of a protected one are open too', c == [0, 0, 2], str(c))
+ok('a builder is told which add-on tool the job needs', 'NEEDS THE ADD-ON TOOL: Blender' in o and o.count('NEEDS THE ADD-ON') == 1, o)
+hand_on(holder('m1', 'b2'), 'b2')
+hand_on(holder('s1', 'b2'), 'b2')
+crew('b2')
+men = {h['for']: h['lane'] for h in state('b2')['men'].values() if h['model'] == 'opus'}
+ok('the check of something seen on screen or made with an add-on tool gets a full helper', men == {'A-check': 'A+', 'B-check': 'B+'}, str(men))
+unlock()
+
+# ---- audit run 3
+def inside(code, *a):
+    """A piece of code with the gate loaded: what it printed."""
+    r = subprocess.run([sys.executable, '-X', 'utf8', '-c', 'import builtins, os, sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import gate\n' + code, tmp, *a],
+                       capture_output=True, text=True, encoding='utf8')
+    return (r.stdout + r.stderr).strip()
+
+
+o = inside("""gate._dump('x-test.json', {'a': 1})
+real, n = open, [0]
+def busy(*a, **k):
+    n[0] += 1
+    if n[0] < 4: raise PermissionError('in use')
+    return real(*a, **k)
+builtins.open = busy
+print(gate._load('x-test.json'), gate._load('nope.json'))
+os.remove(os.path.join(gate.STATE, 'x-test.json'))""")
+ok('a state file another process is swapping is read again, not taken for empty', o == "{'a': 1} {}", o)
+on('a3')
+start(T('A', 'B', 'C'), sid='a3', name='a3')
+go_all('a3')
+for t in 'abc':
+    hand_on('Haiku-1', 'a3', T(f'{t}1'))
+go_all('a3')
+nap()
+
+
+def built(i, text, sid='a3'):
+    """One builder's job on two.c, then its lane's check: who has the check."""
+    p = holder(i, sid)
+    note(i, 'build', [])
+    run('join', p, i, 'two.c', '--session', sid)
+    lane(i, 'two.c', text, sid)
+    c, o = done(p, i, sid)
+    assert c == 0, o
+    go_all(sid)
+    [run('take', q, '--session', sid) for q, h in state(sid)['men'].items() if h['state'] == 'woken']
+
+
+built('a1', 'from A\n')
+p = holder('A-check', 'a3')
+hand_on(p, 'a3')
+hand_on(p, 'a3')
+for i in ('b1', 'c1'):   # begun after A was in
+    st = json.load(open(os.path.join(ST, 'stamp.json')))
+    next(x for x in st['plans'] if x['session'] == 'a3' and x['go'])['items'][i]['begun'] = time.time()
+    json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
+built('b1', 'from A\nfrom B\n')
+built('c1', 'from A\nfrom C\n')
+with open(os.path.join(JOINED + '_lanes', 'B', 'pic.bin'), 'wb') as f:
+    f.write(bytes(3_000_000))
+p, q = holder('B-check', 'a3'), holder('C-check', 'a3')
+note('B-check', 'audit')
+note('C-check', 'audit')
+st = json.load(open(os.path.join(ST, 'stamp.json')))   # both checked at the same moment: one merge takes both
+x = next(x for x in st['plans'] if x['session'] == 'a3' and x['go'])
+x['items']['C-check'].update(stage='done', holder=None)
+x['men'][q].update(state='resting', item=None)
+json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
+c, o = done(p, 'B-check', 'a3')
+m = state('a3')['men'][p]['item']
+c, o = run('bring', p, m, '--session', 'a3')
+write('two.c', 'from A\nfrom B\nfrom C\n', JOINED)
+c2, o2 = run('bring', p, m, '--session', 'a3')
+ok('`bring` run twice: what was merged by hand meanwhile stays', state('a3')['items'][m]['lanes'] == ['B', 'C'] and 'BY HAND' in o
+   and open(os.path.join(JOINED, 'two.c')).read() == 'from A\nfrom B\nfrom C\n', o + o2)
+o = inside("""gate._look_first(['done', sys.argv[2], sys.argv[3], '--session', 'a3'])
+a, b = sys.argv[4] + '_lanes/B/pic.bin', sys.argv[4] + '/pic.bin'
+a, b = os.path.join(sys.argv[4].replace(chr(92), '/') + '_lanes/B', 'pic.bin'), os.path.join(sys.argv[4].replace(chr(92), '/'), 'pic.bin')
+real = open
+def no(*a, **k): raise OSError('read again')
+builtins.open = no
+print(gate._equal(a, b))
+builtins.open = real
+with open(b, 'r+b') as f: f.seek(2900000); f.write(b'x')
+os.utime(b, (1, 1))
+print(gate._equal(a, b))
+with open(b, 'r+b') as f: f.seek(2900000); f.write(bytes(1))""", p, m, JOINED)
+ok('the big files of a merge are compared before the lock, and a changed one again', o.split() == ['True', 'False'], o)
+note(m, 'merge')
+c, o = done(p, m, 'a3', '--tests', tests_log())
+ok('that merge goes in', c == 0, o)
+ok('no half-written record is left', not [n for n in os.listdir(os.path.join(BOARD, 'jobs', 'joins')) if n.endswith('.tmp')])
+unlock()
+
+# ---- audit run 4
+def one_lane(sid, *ids, **kw):
+    on(sid)
+    start(T('A', 'B'), sid=sid, name=sid, **kw)
+    go_all(sid)
+    hand_on('Haiku-1', sid, T(*ids))
+    hand_on('Haiku-1', sid, T('b1'))
+    go_all(sid)
+
+
+FIN = ('--used', 'Start -> Menu -> it is blue', '--no-build', 'a test', '--session')
+one_lane('a4', 'a1')
+hand_on(holder('a1', 'a4'), 'a4')
+o = crew('a4')
+json.dump({'haiku': [1], 'sonnet': [10], 'opus': [10]}, open(os.path.join(ST, 'times-lanes.json'), 'w'))
+p = holder('b1', 'a4')
+note('b1', 'build', [])
+c, o = done(p, 'b1', 'a4', '--covered-by', 'a1')
+go_all('a4')
+[run('take', q, '--session', 'a4') for q, h in state('a4')['men'].items() if h['state'] == 'woken']
+o = crew('a4')
+ok('only checks left: the time left says that merging comes on top', 'merging comes on top' in o and 'checking and merging' not in o, o)
+p, q = holder('A-check', 'a4'), holder('B-check', 'a4')
+hand_on(p, 'a4')
+run('bring', p, 'merge-1', '--session', 'a4')
+note('merge-1', 'merge')
+c, o = done(p, 'merge-1', 'a4', '--tests', 'none: a mod of two files')
+nap()
+c2, o2 = hand_on(q, 'a4')
+c3, o3 = run('final', '--tests', 'none: I say so', '--used', 'Start -> it is blue', '--no-build', 'x', '--session', 'a4')
+c4, o4 = run('final', *FIN, 'a4')
+fin = state('a4').get('final', {})
+ok('a program without tests can end its round, in the words of its merge', c == c2 == 0 and c3 == 1 and c4 == 0 and fin['tests'] == 'none: a mod of two files', o + o2 + o3 + o4)
+shutil.rmtree(JOINED)
+[run('waste', w, '--cause', 'plan', '--why', 'x', '--now', 'y', '--session', 'a4') for w in ('W1', 'W2')]
+c, o = run('round', 'end', '--nothing-lost', 'none', '--session', 'a4')
+ok('the report says no tests and why, and which job covered a task', c == 0 and 'tests none: a mod of two files' in o and '| B | covered by a1 |' in o, o)
+os.makedirs(JOINED, exist_ok=True)
+
+st = json.load(open(os.path.join(ST, 'stamp.json')))   # the first round came from another plan file, or the new chart would take its place
+next(x for x in st['plans'] if x['session'] == 'a4')['plan'] += '.first'
+json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
+on('a4')   # the same session, the same task names, a second round
+start(T('A', 'B'), sid='a4', name='a4b.', words='second')
+n = len([x for x in json.load(open(os.path.join(ST, 'stamp.json')))['plans'] if x['session'] == 'a4'])
+tick(cancel_q('A'), 'Yes', 'a4')
+c, o = run('cancel', 'A', '--session', 'a4')
+ok('a cancel looks at the open round only, not at one of this session that ended', n == 2 and c == 0 and 'TOO LATE' not in o, f'{n} plans. {o}')
+unlock()
+
+one_lane('a5', 'a1')
+hand_on(holder('a1', 'a5'), 'a5')
+p = holder('b1', 'a5')
+note('b1', 'build', [])
+done(p, 'b1', 'a5', '--nothing', 'it was fine already')
+go_all('a5')
+[run('take', q, '--session', 'a5') for q, h in state('a5')['men'].items() if h['state'] == 'woken']
+p, q = holder('A-check', 'a5'), holder('B-check', 'a5')
+hand_on(p, 'a5')
+hand_on(p, 'a5')
+nap()
+c, o = hand_on(q, 'a5')
+c2, o2 = run('final', *FIN, 'a5')
+ok('a lane that changed nothing is checked after the last merge: its test log still counts', c == c2 == 0, o + o2)
+unlock()
+
+# ---- audit run 5
+on('a6')
+start(T('A') + T('B', after=['A']), sid='a6', name='a6')
+go_all('a6')
+hand_on('Haiku-1', 'a6', T('a1'))
+hand_on('Haiku-1', 'a6', T('b1'))
+go_all('a6')
+hand_on(holder('a1', 'a6'), 'a6')
+go_all('a6')
+p = holder('A-check', 'a6')
+hand_on(p, 'a6')
+run('bring', p, 'merge-1', '--session', 'a6')
+os.remove(os.path.join(JOINED, 'a1.c'))
+note('merge-1', 'merge')
+c, o = done(p, 'merge-1', 'a6', '--tests', tests_log(), '--back', 'A', '--not', 'it crashes')
+tick(cancel_q('A'), 'Yes', 'a6')
+c2, o2 = run('cancel', 'A', '--session', 'a6')
+p = holder('A-check-again', 'a6')
+if p:
+    done(p, 'A-check-again', 'a6')
+o3 = crew('a6')
+ok('a lane that was sent back can be cancelled: not too late, and the task after it starts', c == c2 == 0 and 'TOO LATE' not in o2 and 'for b1' in o3, o + o2 + o3)
+unlock()
+
+# the light helper
+nest = tempfile.mkdtemp(prefix='bb-test-nest-')
+atexit.register(lambda: shutil.rmtree(nest, ignore_errors=True))
+os.makedirs(os.path.join(nest, 'skills', 'bigboss'))
+os.makedirs(os.path.join(nest, 'agents'))
+shutil.copy(GATE, os.path.join(nest, 'skills', 'bigboss'))
+open(os.path.join(nest, 'agents', 'bigboss-helper.md'), 'w').write('x')
+keep, GATE = GATE, os.path.join(nest, 'skills', 'bigboss', 'gate.py')
+on('li')
+start(T('A'), sid='li', name='li')
+o = crew('li')
+c, o2 = launch('Haiku-1', 'haiku', 'li')
+c2, o3 = run(stdin=json.dumps({'tool_name': 'Agent', 'session_id': 'li', 'tool_input': {'description': 'Haiku-1', 'model': 'haiku', 'effort': 'medium', 'prompt': 'start', 'subagent_type': 'bigboss-helper'}}))
+ok('the light helper is there: the launch names it, and another kind is refused', 'Haiku-1 (haiku, medium, bigboss-helper)' in o and c == 2 and 'subagent_type bigboss-helper' in o2 and c2 == 0, o + o2 + o3)
+run('take', 'Haiku-1', '--session', 'li')
+hand_on('Haiku-1', 'li', T('x1') + T('x2', addon='Blender'))
+o = crew('li')
+os.makedirs(os.path.join(nest, '.claude-plugin'))
+o2 = crew('li')
+run('release', 'Sonnet-1', '--unknown-type', '--session', 'li')
+o3 = crew('li')
+ok('a job that needs an add-on tool gets a full helper; installed as a plugin the light one has the longer name; an app that does not know it: full ones for the rest of the round',
+   'medium, bigboss-helper) for x1' in o and 'medium, general-purpose) for x2' in o and 'bigboss:bigboss-helper) for x1' in o2 and 'bigboss-helper' not in o3 and 'for x1' in o3, o + o2 + o3)
+GATE = keep
 unlock()
 # ---- small enough for one agent (2026-12-22)
 unlock()
@@ -1350,13 +1808,18 @@ c2, o2 = as_('ag1', 'npm test', run_in_background=True)
 c3, o3 = as_('ag1', 'npm test -- one', timeout=120000)
 c4, o4 = as_('ag2', 'npm test', timeout=600000)
 ok('a long test while it holds files of the test copy: refused; before that, a short one, or another helper: not', c == c2 == 2 and '--later' in o and c0 == c3 == c4 == 0, o0 + o + o2 + o3 + o4)
+write('x.c', 'x')
 closed('h1', '--later', 'npm test')
 join('h2', 'x.c')
 closed('h2', '--later', 'npm test')
 go_all('tj')
+merge = hand_on('Opus-1', 'tj')[1]
+c, o = done('Opus-1', 'merge-1', 'tj', '--tests', 'none: x')
+note('merge-1', 'merge')
+c2, o2 = done('Opus-1', 'merge-1', 'tj', '--tests', 'none: x')
+ok('a merge cannot skip a test somebody left for it', c2 == 1 and 'npm test' in o2, o2)
 finish('tj')
-t = open(os.path.join(BOARD, 'jobs', 'WHOLE.open.md')).read()
-ok('the long tests are listed once, for the last check of the whole', t.count('npm test') == 1, t)
+ok('the long tests are listed once, for the merge', merge.count('npm test') == 1 and 'npm test' not in open(os.path.join(BOARD, 'jobs', 'WHOLE.open.md')).read(), merge)
 unlock()
 
 # 4 and 7: clicks, and x of y
@@ -1370,7 +1833,7 @@ ok('a job of 4,967 things: the count is asked for, and 65 of them is not done', 
 for i in ('s1', 's2'):
     closed(i, '--nothing', 'x')
 crew('tj')
-edit('tj', lambda x: [x['items'].update({k: {**x['items']['A-audit'], 'screen': True}}) for k in ('s1', 's2')])
+edit('tj', lambda x: [x['items'].update({k: {**x['items']['A-check'], 'screen': True}}) for k in ('s1', 's2')])
 go_all('tj')
 [run('take', p, '--session', 'tj') for p, h in state('tj')['men'].items() if h['state'] == 'woken']
 go_all('tj')
@@ -1469,8 +1932,8 @@ builds('z1')
 real = tempfile.mkdtemp(prefix='bb-test-real-')
 atexit.register(lambda: shutil.rmtree(real, ignore_errors=True))
 shutil.copytree(JOINED, real, dirs_exist_ok=True)
-write('Tool.cs', 'code')
-write('same.txt', 'one')
+write('Tool.cs', 'code', JOINED)
+write('same.txt', 'one', JOINED)
 open(os.path.join(real, 'same.txt'), 'w').write('two')
 c, o = run('compare', real, '--session', 'tj')
 shutil.copytree(JOINED, real, dirs_exist_ok=True)
@@ -1500,7 +1963,6 @@ on('nc')
 c, o = run('check', plan(T('A'), name='nc.json', lessons='x', real=prog, joined=layer), '--session', 'nc')
 ok('a test copy made as a copy of the program: refused', c == 1 and 'holds unchanged files' in o, o)
 shutil.rmtree(layer)
-FREE = lambda n: json.dump({'free': n}, open(os.path.join(ST, 'disk-test.json'), 'w'))
 FREE(9)
 start(T('A'), sid='nc', name='nc', real=prog, joined=layer, protected=[prog])
 c, o = run('round', 'start', '--name', 'nc', '--session', 'nc')
@@ -1517,6 +1979,7 @@ hand_on('Haiku-1', 'nc', T('k1', 'k2', 'k3', 'k4'))
 go_all('nc')
 ok('the test copy starts as an empty folder', os.listdir(layer) == [])
 wk = lambda i: os.path.join(layer + '_work', i)
+lay = layer + '_lanes/A'
 o = run('take', holder('k1', 'nc'), '--session', 'nc')[1]
 ok('a builder is told its folder, that it holds only changed files, and where the rest is read', 'joined_work/k1' in o and 'ONLY the files you change' in o and os.path.basename(prog) in o and '_deleted.txt' in o, o)
 shutil.copytree(prog, wk('k1'))
@@ -1531,21 +1994,21 @@ else:
 ok('(the link in the work copy works)', len(os.listdir(os.path.join(wk('k1'), 'data'))) == 30)
 o = join('k1', 'src/main.c', 'data/d1.txt', sid='nc')
 ok('a file only the original has can be named for a join; a link to the original counts as no copy', 'YOURS' in o, o)
-put(layer, 'src/main.c', open(os.path.join(prog, 'src/main.c')).read())
+put(lay, 'src/main.c', open(os.path.join(prog, 'src/main.c')).read())
 c, o = closed('k1', sid='nc')
-ok('an unchanged file in the test copy: `done` is refused', c == 1 and 'same as the original' in o and 'main.c' in o and os.path.isdir(wk('k1')), o)
-put(layer, 'src/main.c', 'line one\nline two\nline three\nk1 was here\n')
+ok('an unchanged file in the lane copy: `done` is refused', c == 1 and 'same as the original' in o and 'main.c' in o and os.path.isdir(wk('k1')), o)
+put(lay, 'src/main.c', 'line one\nline two\nline three\nk1 was here\n')
 c, o = closed('k1', sid='nc')
 ok('joined and checked: the work copy is gone, read-only file and all, and what its link led to is still there', c == 0 and not os.path.exists(wk('k1')) and len(os.listdir(os.path.join(prog, 'data'))) == 30, o)
 ok('a file that was named but not changed counts as not changed', [os.path.basename(p) for p in state('nc')['joins'][-1]['files']] == ['main.c'], str(state('nc')['joins']))
 join('k2', 'src', sid='nc')
-put(layer, 'src/main.c', 'line one\nline two\nline three\nk2 was here\n')
+put(lay, 'src/main.c', 'line one\nline two\nline three\nk2 was here\n')
 c, o = closed('k2', sid='nc')
 ok("another job's line is lost in the join: refused as before", c == 1 and 'k1 was here' in o, o)
-put(layer, 'src/main.c', 'line one\nline two\nline three\nk1 was here\nk2 was here\n')
+put(lay, 'src/main.c', 'line one\nline two\nline three\nk1 was here\nk2 was here\n')
 c, o = closed('k2', sid='nc')
 join('k3', '_deleted.txt', sid='nc')
-put(layer, '_deleted.txt', 'src/old.c\n')
+put(lay, '_deleted.txt', 'src/old.c\n')
 put(wk('k3'), 'log.txt', 'x' * 2 ** 20 * 60)
 c2, o2 = closed('k3', sid='nc')
 put(wk('k4'), 'half.c', 'half')
@@ -1554,7 +2017,7 @@ ok('work that was never joined keeps its copy: it is the only one', c == c2 == c
 finish('nc')
 END = lambda *a: run('round', 'end', '--session', 'nc', '--nothing-lost', 'x', *a, words='copies')
 c, o = END('--unmerged', 'x')
-ok('round end while a work copy is left: refused, and it is named', c == 1 and 'work copy is left' in o and 'k4' in o, o)
+ok('round end while a work copy is left: refused, and it is named', c == 1 and 'copy is left' in o and 'k4' in o, o)
 shutil.rmtree(layer + '_work')
 c, o = END()
 ok('round end while the test copy holds unmerged work: refused', c == 1 and 'does not have' in o and '--unmerged' in o, o)
@@ -1580,7 +2043,7 @@ for w in re.findall(r'^(W\d): ', o, re.M):
 c, o = END('--unmerged', 'never read') if c else (c, o)
 ok('the report says what the copies took, what is left, and the free space', 'Work copies took 0.1 GB, the test copy under 0.1 GB; left behind: 0 GB. Free on the drive: 70 GB at the start, 70 GB at the end' in o, o)
 run('disk', '10')
-os.remove(os.path.join(ST, 'disk-test.json'))
+FREE(99999)
 ok('no copy left: the round ends, says so, and its notes of what files held are gone too', c == 0 and '**Copies:** none left.' in o and not os.path.exists(os.path.join(BOARD, 'jobs', 'joins')), o)
 unlock()
 import gate as G
@@ -1931,7 +2394,6 @@ unlock()
 on('m1')
 mem(40)
 o = start(T(*'ABCDEFGHI'), 'm1', 'rm', memory='8 GB')
-ok('the chart shows the free memory', '40.0 GB free' in o, o)
 mem(31)
 c, o = launch('Haiku-1', 'haiku', session='m1')
 ok('9 GB gone since the round started, limit 8: the launch is refused', c == 2 and 'memory' in o and '9.0 GB' in o, o)

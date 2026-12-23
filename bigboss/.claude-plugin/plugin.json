@@ -1,8 +1,8 @@
 {
   "name": "bigboss",
   "displayName": "Big Boss",
-  "version": "2.4.1",
-  "description": "Big Boss mode: one shared list of jobs. Haiku scouts find out what has to be done, as many Sonnets as there are jobs build and join it, separate Opus auditors check it at the end, and a gate refuses any helper launch outside a round the user said go to.",
+  "version": "3.0.0",
+  "description": "Big Boss mode: every task is a lane. Haiku scouts list its jobs, as many Sonnets as there are jobs build them, an Opus per lane checks it and merges it into the new program, and a gate refuses any helper launch outside a round the user said go to.",
   "author": { "name": "SlappySilver" },
   "keywords": ["orchestration", "subagents", "critical-path"]
 }

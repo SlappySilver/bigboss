@@ -1,7 +1,7 @@
 # Big Boss (Claude Code plugin)
 
-Big Boss mode runs work as rounds. All jobs of a round are on one shared list. Haiku scouts find out what has to be done, as many
-Sonnets as there are jobs build, test and join it. When everything is built, separate Opus auditors check it, and the main session does the final audit.
+Big Boss mode runs work as rounds. Every task is a lane, and everybody stays in theirs. Haikus list the jobs, as many Sonnets as there are
+jobs build them, and an Opus per lane checks it and merges it into the new program. The main session is the manager: it launches who is needed and reports.
 
 A gate (a hook) stands between the main session and its helpers. With the mode on it refuses any helper launch that is
 not part of a round you ticked Start for, and it refuses the usual ways around the chart.
@@ -11,15 +11,18 @@ not part of a round you ticked Start for, and it refuses the usual ways around t
 **The number of helpers follows the work.** Before a scout has looked, nobody knows how much there is to do. So the plan holds
 only your tasks: no teams, no head-counts, no minutes.
 
-- A scout looks at a task and cuts it into jobs. A task that is already done is only proven at the end.
-- The gate counts the jobs that wait and says how many builders to add, up to the number you ticked.
-- Whoever finishes gets the next job at once. Nobody waits for a team, and no job waits for a certain helper.
-- The critical path decides the order: the job that the longest chain of other jobs waits for is handed out first.
-- Nobody copies your program. A job and the test copy hold only the files that change, the rest is read from the original. A job's copy is
-  deleted once it is joined and checked, and a round can't end while copies are left.
-- A builder tests its job and joins it into a test copy straight away, side by side with others unless they need the same file. There is no big merge at the end.
+- A scout (one for three tasks) cuts each task into jobs, quickly. A task that is already done is only checked.
+- The gate counts the jobs that are free and says how many builders to add. The only limits are the app's own, your PC's memory, and the number you ticked.
+- Every builder works in a copy of its own and joins its tested job into the copy of its lane. Whoever finishes gets the next job of the lane at once.
+- A builder that needs an unfinished job never waits: it joins what works, puts the rest back on the list and ends. Whoever finishes the other job goes on with it.
+- When a lane is built, an Opus checks it, light and quick, then merges it into the new program, builds and tests. One merge at a time: lanes that are
+  ready meanwhile go in together with the next one. A lane that breaks the program goes back to be repaired; the others go in.
+- A merge is refused without a finished test log, and when lines of any lane got lost.
+- A task that comes after another starts when all of that one is in the new program. The job most others wait for goes first.
+- Nobody copies your program. The copies hold only the files that change, the rest is read from the original. They are deleted as soon as they are in,
+  and a round can't end while one is left.
 - Nothing is added to a working round. What a builder finds on the way is written down for the next round and shown in the report.
-- A builder who is thirty minutes into a job is told to join what works. What is then missing shows as not done.
+- A builder who is thirty minutes into a job is told to join what works; a check is told to finish after fifteen.
 - Minutes are measured per job, never estimated by anyone. The time left is worked out from the measured ones.
 
 ## Known weaknesses
@@ -74,12 +77,11 @@ it, and it cannot change the steps:
 ## What a round looks like
 
 1. The agent takes your tasks and reads each one back in one line.
-2. It shows the chart: what gets built, and what waits for what.
+2. It shows the chart, four lines: the tasks, what waits, the helpers, the measured times.
 3. A box comes up: start or change the chart, how much memory, how many helpers at once. Nothing starts before your tick.
-4. Scouts cut the tasks into jobs. Builders are added while the scouts still look, and each joins its tested job into the test copy.
-5. When all are in, separate Opus auditors check them side by side, one for every ten jobs of a task, and one more checks the whole.
-   You have a final audit of your own? `audits off` turns these auditors off on your PC.
-6. The main session audits, explains every time waster the gate measured, and sends the report.
+4. Scouts cut the tasks into jobs. Builders are added while the scouts still look.
+5. Each lane is checked and merged by an Opus as soon as it is built.
+6. The main session tries the new program, puts it into the real one, explains every time waster the gate measured, and sends the report.
 
 ## Commands
 
@@ -97,39 +99,36 @@ What the agent runs for you (`python gate.py <command>`):
 | `round start --name <round>` | Locks the round. No new task goes in until it ends. |
 | `crew` | Says who to launch or wake now, by the count of jobs that wait. |
 | `watch` | The same, but it waits until somebody is needed. |
-| `release <helper>` | Puts the job of a helper that is gone back on the list. |
+| `release <helper>` | Puts the job of a helper that is gone back on the list. `--unknown-type`: the app does not know the light helper yet, use full ones. |
 | `amend <job> --note / --after / --covered-by` | Corrects a job nobody has begun. |
 | `compare [<folder>]` | After the merge: every changed file the real program does not hold yet, and files that should be gone. |
 | `report` | Takes the agent's own words for the report from one form and prints the report, the same shape every round. |
-| `final --tests <log> --used "..." --built <file>` | The proof of the final audit. `round end` is refused without it. |
+| `final [--tests <log>] --used "..." --built <file>` | The proof of the final audit; without a log, the one of the last merge (or its reason why there are no tests). `round end` is refused without it. |
 | `disk <GB>` | A round starts only with this much free disk space (10 GB until you set it). The report shows what the round's copies took and left. |
-| `audits on` / `audits off` | Separate Opus auditors at the end of every round. On unless you turn them off. |
-| `ask cancel <task>` / `cancel <task>` | Prints the box / cancels after your Yes. |
+| `ask cancel <task>` / `cancel <task>` | Prints the box / cancels after your Yes. What was built of that task is not merged; is it in the new program already, the gate says so. |
 | `ask on`, `off`, `session`, `schedule`, `agents`, `protected` | Prints the box for that decision. |
 | `waste <W1> --cause ... --why "..." --now "..."` | Explains one time waster the gate measured. |
 | `lesson --round <name> --wrong "..." --now "..."` | Writes down what went wrong and what changes. |
 | `round end` | Ends the round, once its time wasters are explained and its lessons written, and prints the report. |
-| `take`, `join`, `done` | What the helpers run: get a job, their turn at files of the test copy, hand the job on. |
-| `heavy`, `claim` | What the helpers run: wait for free memory before something big, reserve a shared number. |
+| `take`, `join`, `done`, `bring` | What the helpers run: get a job, their turn at files of the lane copy, hand the job on, put checked lanes into the new program. |
+| `heavy`, `claim`, `pin` | What the helpers run: wait for free memory before something big, reserve a shared number, leave a note for the lane. |
 | `python test_gate.py` | Proves the gate's rules in a temp folder. |
 
 ## Model versions
 
 A plan names only the level (haiku, sonnet, opus). Claude Code picks the version. To choose it yourself, put this in the
-`env` part of `~/.claude/settings.json` and start a new session. The chart shows what each level is set to.
+`env` part of `~/.claude/settings.json` and start a new session.
 
 ```json
 "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-5-6",
 "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-5-6"
 ```
 
-The token estimates were measured on 5.5 models.
-
 ## Speed
 
-- Helpers are added by count: one Sonnet per waiting job, one Haiku per four tasks. At most 18 at once.
-- A round takes as long as its longest chain of jobs, however many helpers there are. So jobs have no audit of their own, and nothing
-  is added on the way.
+- Helpers are added by count, per lane: one Sonnet per free job, one Haiku per three tasks, one Opus per lane. The app itself runs 64 at once unless
+  `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS` says otherwise.
+- A round takes as long as its longest chain of jobs, however many helpers there are.
 - Every helper runs at medium effort. `round end` prints a row per helper for the ledger, so you can judge them.
 - A fixed sleep of 30 seconds or more is refused in a round. Every helper is told to make slow commands finish sooner, and told
   again after a command over a minute (once a minute at most). This starts the gate once more per shell command: about 0.1 s
@@ -139,8 +138,8 @@ The token estimates were measured on 5.5 models.
 
 The report at the end of a round shows:
 
-- a table of the minutes that held up the end: scouting, building, the audits at the end, waiting for a helper, waiting for a turn at the test
-  copy, the final audit. The rows add up to the whole round.
+- a table of the minutes that held up the end: scouting, building, checking the lanes, merging, waiting for a helper, waiting for a turn at a shared
+  file, the final audit. The rows add up to the whole round.
 - the longest chain of jobs, and the minutes per level.
 - the time wasters: long waits, a job that took more than twice as long as the others, commands over 15 seconds, work that was
   cancelled or already done. The gate measures them, and the round cannot end until the agent has explained the six biggest.
@@ -151,14 +150,15 @@ your PC, until the next round starts.
 
 ## Token use
 
-Every helper costs 110-260k tokens before it works, so it takes job after job, one that rests is woken before a new one is launched,
-shared rules live in one RULES.md per round, and only the lessons that match the plan's `lesson_tags` are printed (rules only).
+Helpers start as `bigboss-helper`, a light kind without the app's add-on tools: 16k tokens at the start instead of 57k (one start of each measured, with a Haiku). A job that needs an
+add-on tool gets a full helper. Each takes job after job of its lane, one that rests is woken before a new one is launched, shared rules live in one RULES.md per
+round, and only the lessons that match the plan's `lesson_tags` are printed (rules only).
 More helpers at once finish sooner and cost more: the number you tick is that choice.
 
 ## Tested on
 
-- Windows 11 with Python 3.12: 308 test cases pass (2026-12-21).
-- Linux (WSL2) with Python 3.13: 253 test cases passed on the 2026-12-04 version; not re-run since.
+- Windows 11 with Python 3.12: 508 test cases pass (2026-12-22).
+- Linux (WSL2) with Python 3.13: 501 test cases pass (2026-12-22).
 - Mac: never run. The memory read for Mac is untried.
 
 The plugin install itself (the two `claude plugin` commands) has not been tried on a clean machine.
@@ -175,7 +175,7 @@ The plugin install itself (the two `claude plugin` commands) has not been tried 
   round started, so another program you open counts too, and memory you free by closing one lets the helpers take that much more.
   If the memory cannot be read, the limit is shown but not
   enforced.
-- The app allows about 20 helpers at once (an older note, not measured again). The gate stops at 18.
+- A session that was open before the plugin was installed may not know the light helper; full ones are used then.
 
 ## Support
 

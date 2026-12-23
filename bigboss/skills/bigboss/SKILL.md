@@ -1,6 +1,6 @@
 ---
 name: bigboss
-description: Big Boss mode. Run work as rounds: one shared list of jobs, Haiku scouts find out what has to be done, then as many Sonnets as there are jobs build, test and join, and the audit comes once at the end: separate Opus auditors, or the dispatcher alone where the user turned them off. Use when the user types /bigboss, says "big boss", "big boss mode", or asks for the Haiku/Sonnet/Opus pyramid. "/bigboss off" ends it.
+description: Big Boss mode. Run work as rounds: every task is a lane, Haiku scouts list its jobs, as many Sonnets as there are jobs build them, and one Opus per lane checks it and merges it into the new program. Use when the user types /bigboss, says "big boss", "big boss mode", or asks for the Haiku/Sonnet/Opus pyramid. "/bigboss off" ends it.
 ---
 
 # Big Boss
@@ -49,20 +49,20 @@ find out what the work is, and the gate counts it. One line per task:
 - `what`: the sentence of step 2. `words`: the user's words for this task, when the plan's `words` hold more than this one.
 - `files`: the folder or files it is about, so its scout does not search. `after`: only a task it truly cannot start without.
   `before`: a task that has to wait for this one. The final build or install comes `after` every task that changes it. No task
-  that only compiles or runs all tests: the last check does that. Every `after` makes the round longer: a round takes as long as its
-  longest chain of jobs, however many helpers there are.
+  that only compiles or runs all tests: every merge does that. Every `after` makes the round longer: it waits until ALL of
+  the other task is built, checked and merged.
 
 And for the round:
 - `board`: the round's folder. Write its `RULES.md` once: safety rules, forbidden files, build traps, how many builds may run at once, and how a build
   and a test run with only the changed files: which setting, search path or argument makes them look in the work copy first, then in
-  the test copy, then in the real program, and where their output goes (into the work copy, never into the real program). A tool that
+  the lane copy (`<joined>_lanes/<task>`), then in `joined`, then in the real program, and where their output goes (into the work copy, never into the real program). A tool that
   insists on one whole folder gets links to the original for what it only reads, never for a file it writes. Builders join side by side when their
   files differ, so never write "one job at a time" there; name the files a tool rebuilds, because whoever runs it must name them too.
 - `real`: the folder of the real program. Helpers read from it everything nobody changes. It is touched only after step 7: put it into
   `protected` where that is possible (the merge itself raises no alarm once `G compare` has seen it).
-- `joined`: the test copy, a new empty folder. It holds only the changed files, under the paths they have in `real`; a file the program
+- `joined`: the new program, a new empty folder. It holds only the changed files, under the paths they have in `real`; a file the program
   loses is a line in its `_deleted.txt`. NOBODY COPIES THE PROGRAM (the owner, 2026-12-22: "I don't want copies and things we don't
-  need"): no work copy of it, no test copy, no backup. A job's own changed files lie in `<joined>_work/<job>`, and `done` deletes them.
+  need"): no work copy of it, no test copy, no backup. A job's own changed files lie in `<joined>_work/<job>`, those of a lane in `<joined>_lanes/<task>`; both are deleted when they are in.
 - `protected`: every folder nobody may change: the user's own data, game dumps, their real layout ([] = none; `"!<folder>"` leaves one
   inside it out). The gate compares it after every job, whatever wrote there, and a change stops the round.
 - `lesson_tags`: this project's round prefixes, e.g. ["pt", "pp"]; `lessons`: how each printed lesson that touches this
@@ -77,8 +77,9 @@ the plan, `check`, chart, box again. Nothing launches before the tick, not even 
 is refused: tell the user. `G disk <GB>` changes the limit, only on their word.
 
 **STEP 6, THE ROUND.** The helpers run it: each takes a job, does it, hands it on and gets the next one. You only bring people:
-1. LAUNCH NOW: launch everybody it names in one message. The Agent call's `description` is the name, `model` and `effort` are
-   the ones printed, the `prompt` is `start`. The gate writes the brief. Keep the agent id each launch returns, by name.
+1. LAUNCH NOW: launch everybody it names in one message. The Agent call's `description` is the name; `model`, `effort` and `subagent_type` are
+   the ones printed, the `prompt` is `start`. The app says it does not know `bigboss-helper` (a session older than the plugin): `G release <name> --unknown-type`, and the
+   round goes on with full helpers. The gate writes the brief. Keep the agent id each launch returns, by name.
 2. WAKE NOW: SendMessage the printed sentence to those helpers (by agent id); the job named behind each is held for it. They know the project already. One who
    is at work can be named too: its job went back on the list because it has to wait for a new one.
 3. Then run `G watch` in the background and end your turn. It ends the moment somebody has to be launched or woken; do 1 to 3
@@ -93,9 +94,11 @@ is refused: tell the user. `G disk <GB>` changes the limit, only on their word.
 6. ROUND STOPPED: a protected folder changed. Tell the user at once, with the files and jobs it names. Repair nothing without their word.
    Put back as it was, or a Yes in the printed box: `G crew` goes on.
 
-How many: one Sonnet for every job that waits, one Haiku for every four tasks to scout, up to the
-number ticked. No job has an audit of its own. When everything is built, separate Opus auditors check it side by side, one for every ten jobs of
-a task, and one more checks the whole. `G audits off` turns all of them off on this PC, only on the user's word: then step 7 is the only audit. You never decide it, and never hold a helper back for another.
+What the helpers do, so you know what you see: every task is a lane, and everybody stays in theirs. Haikus list the jobs, one Haiku for every three tasks. One Sonnet for every job that is free
+builds it in a copy of its own and joins it into the copy of the lane; one that needs an unfinished job joins what works, puts the rest back and ends.
+When nothing is left to build in a lane, an Opus checks it (about 15 minutes) and merges it into `joined`, with a build and the tests. Somebody is merging already: it
+ends, and the one who merges takes every checked lane next, together. A lane that breaks the program goes back to be repaired. Nobody waits. There is no limit on
+helpers but the one of the app and the number ticked. You never hold one back for another.
 
 Quiet: from the start until ALL JOBS ARE JOINED you write NO text between tool calls. A turn ends with the UPDATE line `crew` and `watch` print and
 nothing else, so every round reads the same; a longer message is sent back. The silence breaks for a direct question (1-2 lines), a box, or
@@ -111,15 +114,13 @@ A message from the user during the round is one of four, whatever its wording:
 
 Not sure which: one box with those four as options.
 
-**STEP 7, THE FINAL AUDIT.** `crew` says ALL JOBS ARE JOINED, and whether anybody but the builders has checked them. Nobody has (audits are off): this audit is the
-only one, so go through every task yourself. An audit command of the user's own (ten audits, say) runs only when they ask for it. Now you: rerun
-the tests yourself and use the real program with your own hands. (A project rule against opening the program wins: say so
-under "Not proven".) Read `jobs/WHOLE.open.md`: every line nobody could prove. Its first line holds the tests that were too long
-for the round: run each once. Then the test copy goes into the real program: after the merge (and the lines of `_deleted.txt`) `G compare`
+**STEP 7, THE FINAL AUDIT.** `crew` says ALL JOBS ARE JOINED: every lane is checked, and the last merge ran the tests on all of it. An audit command of the user's own (ten audits, say)
+runs only when they ask for it. Now you: use the new program with your own hands. (A project rule against opening the program wins: say so
+under "Not proven".) Read `jobs/WHOLE.open.md`: every line nobody could prove. Then `joined` goes into the real program: after the merge (and the lines of `_deleted.txt`) `G compare`
 names every file that is missing, differs or should be gone; `G compare <folder>` does it for another place it was installed to. All there:
-delete the test copy, and every test folder, log and old build of the round. `round end` is refused while a copy is left. The user has not agreed
-to the merge yet: `G round end --unmerged "<why>"`, and the report tells them where it lies. Then prove it: `G final --tests <log> --used "<first button> -> .. -> <result>" --built <file>`. The log ends with a line
-`EXIT <code>`; the clicks are yours, with the real mouse; a fix after the tests needs them again. (Nobody may open the program: `--used "none: <why>"`.)
+delete `joined`, and every test folder, log and old build of the round. `round end` is refused while a copy is left. The user has not agreed
+to the merge yet: `G round end --unmerged "<why>"`, and the report tells them where it lies. Then prove it: `G final [--tests <log>] --used "<first button> -> .. -> <result>" --built <file>`. Without --tests the log of the
+last merge counts; one of yours ends with a line `EXIT <code>`; the clicks are yours, with the real mouse; a fix after the tests needs them again. (Nobody may open the program: `--used "none: <why>"`.)
 Without it `round end` is refused.
 
 **STEP 8, THE TIME WASTERS AND LESSONS.** The owner's words (2026-12-21): "make a tracker that showed where all the time went at
@@ -141,11 +142,11 @@ your whole last message. You disagree with a Result? Say so in that task's `proo
 
 ## Tokens
 
-A helper costs 110-260k tokens before it does any work. That is why it takes job after job, and why one that rests is woken
-before a new one is launched. `rounds.md`, `lessons.md` and notes files are never read whole: Grep them.
+A helper costs tokens before it does any work: 57k as a full one, 16k as the light `bigboss-helper` (one start of each measured, with a Haiku). That is why it takes job after job, and why one
+that rests is woken before a new one is launched. `rounds.md`, `lessons.md` and notes files are never read whole: Grep them.
 
 ## What each level catches
 
-A scout's finding is a claim, and its builder checks it. A builder's "done" is a claim until the audit at the end proves it with a
-probe of its own. What nobody could prove is reported as open. Read the clock in the step that
+A scout's finding is a claim, and its builder checks it. A builder's "done" is a claim until the Opus of its lane has checked it. That check is light and quick; the build and
+the tests of each merge are the proof that the lanes work together. What nobody could prove is reported as open. Read the clock in the step that
 writes a time.
