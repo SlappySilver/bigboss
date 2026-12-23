@@ -139,6 +139,11 @@ A plan names only the level (haiku, sonnet, opus). Claude Code picks the version
   again after a command over a minute (once a minute at most). This starts the gate once more per shell command: about 0.1 s
   on the author's PC.
 
+## See the structure
+
+`python viewer/viewer.py` opens a page in your browser that shows the round as a 3D structure while it runs: jobs, the lanes they form, the files and the work that tie lanes
+together, and the merges. Drag to turn, click a thing to read about it, `Play` to see the round grow from its start. It only reads, and it runs on your computer only.
+
 ## Where the time went
 
 The report at the end of a round shows:

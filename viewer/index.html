@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Big Boss viewer</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { color-scheme: dark; --bg: #14161c; --ink: #e6e8ec; --dim: #9aa1ad; --line: #333845; --panel: #1b1e26e8; --work: #f4b63f; --merge: #a78bf0; --file: #ea6a48; --user: #62b0e8; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--ink); font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+  canvas { position: fixed; inset: 0; display: block; }
+  canvas:active { cursor: grabbing; }
+  #names { position: fixed; inset: 0; overflow: hidden; pointer-events: none; }
+  #names span { position: absolute; left: 0; top: 0; font-size: 12px; white-space: nowrap; color: var(--dim); text-shadow: 0 0 4px var(--bg), 0 0 4px var(--bg); }
+  #names .on { color: var(--ink); font-weight: 600; }
+  .panel { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 12px 14px; }
+  #left { left: 16px; top: 16px; width: 290px; max-height: calc(100% - 110px); overflow: auto; }
+  #info { right: 16px; top: 16px; width: 320px; max-height: calc(100% - 110px); overflow: auto; overflow-wrap: anywhere; }
+  #time { left: 16px; right: 16px; bottom: 16px; display: flex; gap: 12px; align-items: center; }
+  h1 { font-size: 14px; margin: 0 0 8px; font-weight: 600; }
+  h2 { font-size: 15px; margin: 0 24px 2px 0; }
+  p { margin: 6px 0; }
+  .dim { color: var(--dim); }
+  select, button { font: inherit; color: var(--ink); background: #262a35; border: 1px solid var(--line); border-radius: 4px; padding: 5px 10px; }
+  select { width: 100%; }
+  button { cursor: pointer; }
+  button:hover, select:hover { border-color: var(--dim); }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid var(--work); outline-offset: 2px; }
+  input[type=range] { flex: 1; min-width: 60px; accent-color: var(--work); }
+  input[type=checkbox] { accent-color: var(--dim); margin: 0; }
+  dl { display: grid; grid-template-columns: 1fr auto; gap: 1px 12px; margin: 8px 0; padding-top: 8px; border-top: 1px solid var(--line); }
+  dd { margin: 0; text-align: right; font-variant-numeric: tabular-nums; }
+  dt { color: var(--dim); }
+  ul { list-style: none; margin: 0; padding: 10px 0 0; border-top: 1px solid var(--line); }
+  li, label { display: flex; align-items: center; gap: 8px; }
+  i { width: 11px; height: 11px; flex: none; border-radius: 50%; }
+  i.sq { border-radius: 2px; transform: rotate(45deg) scale(.85); }
+  i.ln { height: 3px; border-radius: 2px; width: 15px; }
+  #clock { min-width: 128px; text-align: right; font-variant-numeric: tabular-nums; }
+  #close { position: absolute; right: 8px; top: 8px; padding: 0 8px; }
+  #empty { position: fixed; inset: 0; display: grid; place-items: center; text-align: center; pointer-events: none; color: var(--dim); }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) { #left { width: 220px; } #info { top: auto; bottom: 80px; left: 16px; width: auto; max-height: 40%; } #clock { min-width: 90px; } }
+</style>
+<script type="importmap">{"imports": {"three": "/three.js"}}</script>
+</head>
+<body>
+<div id="names" aria-hidden="true"></div>
+<div id="empty" hidden></div>
+<section id="left" class="panel" aria-label="Round">
+  <h1><label for="pick">Round</label></h1>
+  <select id="pick"></select>
+  <p id="state" role="status"></p>
+  <dl id="facts"></dl>
+  <ul>
+    <li><i style="background:#666d7a"></i>Job, not begun</li>
+    <li><i style="background:var(--work)"></i>Being worked on now</li>
+    <li><i style="background:#dfe7ee"></i>Job, done</li>
+    <li><i style="background:var(--user)"></i>Waits for you, or not done</li>
+    <li><i style="border:2px solid #dfe7ee"></i>Lane: jobs that belong together</li>
+    <li><i class="sq" style="background:var(--merge)"></i>Merge</li>
+    <li><label><input type="checkbox" data-kind="file" checked><i style="background:var(--file)"></i>File that several lanes change</label></li>
+    <li><label><input type="checkbox" data-kind="uses" checked><i class="ln" style="background:#59c3b0"></i>One needs the other's work</label></li>
+    <li><label><input type="checkbox" data-kind="merge" checked><i class="ln" style="background:var(--merge)"></i>Put together</label></li>
+  </ul>
+</section>
+<aside id="info" class="panel" aria-live="polite" hidden><button id="close" aria-label="Close">×</button><div id="about"></div></aside>
+<section id="time" class="panel" aria-label="Time">
+  <button id="play">Play</button>
+  <input id="at" type="range" min="0" max="1000" value="1000" aria-label="Point in time of the round">
+  <span id="clock"></span>
+  <button id="end">Now</button>
+</section>
+<script type="module">
+import * as THREE from 'three'
+import { OrbitControls } from '/orbit.js'
+
+const $ = id => document.getElementById(id)
+const C = { wait: 0x666d7a, work: 0xf4b63f, done: 0xdfe7ee, user: 0x62b0e8, merge: 0xa78bf0, file: 0xea6a48, lane: 0x8b96a8, uses: 0x59c3b0 }
+// how long a bond wants to be, and how hard it pulls. The shape comes only from these and from everything pushing each other away
+const PULL = { lane: [8, .9], uses: [40, .03], after: [40, .03], file: [30, .12], merge: [45, .12] }
+const PUSH = { job: 1, lane: 5, merge: 3, file: 1, program: 6 }
+const LINE = { lane: .8, uses: .3, after: .3, file: .4, merge: .55 }   // how bright: the many bonds between lanes stay behind the lanes
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches
+
+const gl = new THREE.WebGLRenderer({ antialias: true })
+gl.setPixelRatio(Math.min(devicePixelRatio, 2))
+document.body.prepend(gl.domElement)
+const scene = new THREE.Scene()
+scene.background = new THREE.Color(0x14161c)
+scene.fog = new THREE.FogExp2(0x14161c, .0016)
+const cam = new THREE.PerspectiveCamera(50, 1, 1, 6000)
+cam.position.set(0, 60, 300)
+scene.add(new THREE.HemisphereLight(0xffffff, 0x30343f, 2.2))
+const sun = new THREE.DirectionalLight(0xffffff, 1.6)
+sun.position.set(1, 2, 1.5)
+cam.add(sun)
+scene.add(cam)
+const orbit = new OrbitControls(cam, gl.domElement)
+orbit.enableDamping = !still
+let touched = false, down = null, dirty = true
+orbit.addEventListener('change', () => dirty = true)
+gl.domElement.addEventListener('wheel', () => touched = true)
+gl.domElement.addEventListener('pointermove', e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) touched = true })   // turned by hand, not just clicked
+addEventListener('pointerup', () => setTimeout(() => down = null))
+
+const GEO = { job: new THREE.IcosahedronGeometry(2.1, 2), lane: new THREE.IcosahedronGeometry(4.4, 0), merge: new THREE.OctahedronGeometry(5), file: new THREE.IcosahedronGeometry(1.5, 1), program: new THREE.OctahedronGeometry(10) }
+let round = null, key = '', version = 0, nodes = new Map(), shown = [], bonds = [], heat = 0, at = Infinity, playing = false, picked = null, byHand = false, list = []
+const lines = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: .9 }))
+lines.frustumCulled = false
+scene.add(lines)
+
+function random(text) {   // the same thing starts at the same place every time, so a round looks the same when it is opened again
+  let h = 2166136261
+  for (const c of text) h = Math.imul(h ^ c.charCodeAt(0), 16777619)
+  return () => ((h = Math.imul(h ^ (h >>> 15), 2246822507) + 1 | 0) >>> 0) / 4294967296 - .5
+}
+
+function clear() {
+  for (const n of nodes.values()) { scene.remove(n.mesh); n.mesh.material.dispose(); n.label?.remove() }
+  nodes = new Map(); shown = []; bonds = []; picked = null; touched = false; $('info').hidden = true
+}
+
+function take(r) {
+  round = r
+  const ids = new Set(r.nodes.map(n => n.id))
+  for (const [id, n] of nodes) if (!ids.has(id)) { scene.remove(n.mesh); n.mesh.material.dispose(); n.label?.remove(); nodes.delete(id) }
+  for (const d of r.nodes) {
+    let n = nodes.get(d.id)
+    if (!n) {
+      const mesh = new THREE.Mesh(GEO[d.kind], new THREE.MeshStandardMaterial({ roughness: .35, flatShading: d.kind !== 'job', transparent: d.kind === 'lane', opacity: d.kind === 'lane' ? .8 : 1 }))
+      if (d.kind === 'file') mesh.scale.setScalar(.8 + Math.min(d.lanes, 12) * .14)
+      mesh.visible = false
+      scene.add(mesh)
+      n = { id: d.id, mesh, p: null, v: new THREE.Vector3() }
+      mesh.userData = n
+      if (d.kind === 'lane' || d.kind === 'program') { n.label = document.createElement('span'); n.label.textContent = d.name; $('names').append(n.label) }
+      nodes.set(d.id, n)
+    }
+    n.d = d
+  }
+  bonds = r.bonds.map(([a, b, kind]) => ({ a: nodes.get(a), b: nodes.get(b), kind }))
+  show()
+}
+
+const span = () => [round.start, round.end || (running() ? Date.now() / 1000 : Math.max(round.start + 1, ...round.nodes.flatMap(n => (n.runs || []).map(r => r[1]))))]
+const running = () => list.find(r => r.key === key)?.state === 'running'
+const hidden = kind => [...document.querySelectorAll('[data-kind]')].some(b => !b.checked && (b.dataset.kind === kind || b.dataset.kind === 'uses' && kind === 'after'))
+
+/** What a thing was doing at a point in time. */
+function doing(d, t) {
+  const run = d.runs?.find(r => r[0] <= t && t < r[1])
+  if (run) return { s: 'work', by: run[2], model: run[3] }
+  if (d.now && d.now[0] <= t && t >= Math.max(0, ...(d.runs || []).map(r => r[1]))) return { s: 'work', by: d.now[1], model: d.now[2] }
+  if (d.runs?.some(r => r[0] > t)) return { s: 'wait' }
+  if (d.short || d.stage === 'owner') return { s: 'user' }
+  return { s: d.stage === 'done' ? 'done' : 'wait' }
+}
+
+/** Who is there at this time, and in what state. New things start beside what they are bound to. */
+function show() {
+  if (!round) return
+  const t = Math.min(at, span()[1])
+  const files = !hidden('file')
+  let grew = false
+  for (const n of nodes.values()) {
+    const on = n.d.born <= t && (files || n.d.kind !== 'file')
+    if (on !== n.mesh.visible) { n.mesh.visible = on; grew = true }
+  }
+  for (const n of nodes.values()) {
+    if (!n.mesh.visible || n.p) continue
+    const r = random(n.id), beside = bonds.map(b => b.a === n ? b.b : b.b === n ? b.a : null).find(o => o?.p && o.mesh.visible)
+    n.p = new THREE.Vector3(r(), r(), r()).multiplyScalar(beside ? 12 : 160)
+    if (beside) n.p.add(beside.p)
+  }
+  shown = [...nodes.values()].filter(n => n.mesh.visible)
+  for (const n of shown) {
+    const k = n.d.kind, w = n.w = doing(n.d, t)
+    const c = w.s === 'work' ? C.work : k === 'file' ? C.file : k === 'merge' || k === 'program' ? C.merge : w.s === 'user' ? C.user : w.s === 'done' ? C.done : k === 'lane' ? C.lane : C.wait
+    n.mesh.material.color.setHex(c)
+    n.mesh.material.emissive.setHex(w.s === 'work' ? C.work : 0)
+    n.mesh.material.emissiveIntensity = .45
+    if (k === 'merge') n.mesh.material.opacity = 1
+  }
+  for (const n of shown) n.ties = 0
+  live = bonds.filter(b => b.a.mesh.visible && b.b.mesh.visible && !hidden(b.kind))
+  for (const b of live) { b.a.ties++; b.b.ties++ }
+  const col = []
+  for (const b of live) {
+    const c = new THREE.Color(b.kind === 'file' ? C.file : b.kind === 'merge' ? C.merge : b.kind === 'lane' ? C.lane : C.uses).lerp(scene.background, 1 - (!picked ? LINE[b.kind] : b.a === picked || b.b === picked || picked.d.kind === 'lane' && [b.a, b.b].some(n => n.d.lane === picked.d.name) ? 1 : .1))
+    col.push(c.r, c.g, c.b, c.r, c.g, c.b)
+  }
+  lines.geometry.dispose()
+  lines.geometry = new THREE.BufferGeometry()
+  lines.geometry.setAttribute('color', new THREE.Float32BufferAttribute(col, 3))
+  lines.geometry.setAttribute('position', new THREE.Float32BufferAttribute(live.length * 6, 3))
+  if (grew) heat = 1
+  dirty = true
+  facts(t)
+  if (picked) about(picked)
+}
+let live = []
+
+const d3 = new THREE.Vector3()
+function settle() {
+  // shortcut: every thing pushes every other one, fine up to about a thousand things
+  for (let i = 0; i < shown.length; i++) {
+    const a = shown[i]
+    for (let j = i + 1; j < shown.length; j++) {
+      const b = shown[j]
+      d3.subVectors(a.p, b.p)
+      const q = Math.max(d3.lengthSq(), 4)
+      if (q > 40000) continue
+      const big = PUSH[a.d.kind] * PUSH[b.d.kind]
+      d3.multiplyScalar(26 * big * heat / (q * Math.sqrt(q)) * 3)
+      a.v.add(d3); b.v.sub(d3)
+    }
+    a.v.addScaledVector(a.p, -.004 * heat)
+  }
+  for (const b of live) {
+    const [far, hard] = PULL[b.kind], least = b.kind === 'lane' ? 1 : Math.max(b.a.ties, b.b.ties)
+    d3.subVectors(b.b.p, b.a.p)
+    const l = Math.max(d3.length(), .1)
+    d3.multiplyScalar((l - far) / l * hard * heat / Math.sqrt(least) * .5)
+    const share = b.b.ties / (b.a.ties + b.b.ties)   // the one with fewer bonds moves more
+    b.a.v.addScaledVector(d3, 2 * share); b.b.v.addScaledVector(d3, -2 * (1 - share))
+  }
+  for (const n of shown) { n.v.multiplyScalar(.6).clampLength(0, 12); n.p.add(n.v) }
+  heat = heat < .01 ? 0 : heat * .985
+}
+
+function draw(now) {
+  requestAnimationFrame(draw)
+  if (document.hidden) return
+  if (playing && round) {
+    const [a, b] = span()
+    at = Math.min(b, at + (b - a) * Math.min(now - (draw.was || now), 100) / 30000)   // a whole round in half a minute
+    if (at >= b) stop()
+    bar(); show()
+  }
+  draw.was = now
+  if (heat) { const t = performance.now(); do settle(); while (heat && performance.now() - t < 7); dirty = true }
+  orbit.update()
+  const beat = !still && shown.some(n => n.w?.s === 'work') && now - (draw.beat || 0) > 50
+  if (!dirty && !beat) return
+  if (beat) draw.beat = now
+  for (const n of shown) {
+    n.mesh.position.copy(n.p)
+    if (n.w.s === 'work' && !still) n.mesh.material.emissiveIntensity = .5 + .35 * Math.sin(now / 300)
+  }
+  const p = lines.geometry.attributes.position
+  if (p) { live.forEach((b, i) => { p.setXYZ(i * 2, b.a.p.x, b.a.p.y, b.a.p.z); p.setXYZ(i * 2 + 1, b.b.p.x, b.b.p.y, b.b.p.z) }); p.needsUpdate = true }
+  if (!touched && shown.length) fit()
+  scene.fog.density = .45 / Math.max(60, cam.position.distanceTo(orbit.target))   // the far side stays visible, however big the shape is
+  gl.render(scene, cam)
+  labels()
+  dirty = false
+}
+
+const ball = new THREE.Sphere()
+function fit() {   // the whole shape stays in view until somebody turns it by hand
+  const c = shown.reduce((s, n) => s.add(n.p), new THREE.Vector3()).divideScalar(shown.length)
+  const far = shown.map(n => n.p.distanceTo(c)).sort((a, b) => a - b)[Math.floor(shown.length * .97)] || 30
+  orbit.target.lerp(c, .2)
+  d3.subVectors(cam.position, orbit.target).setLength(Math.max(70, far * 2.9 / Math.min(1, cam.aspect)))
+  cam.position.lerp(d3.add(orbit.target), .2)
+  cam.lookAt(orbit.target)
+}
+
+function labels() {
+  const w = innerWidth, h = innerHeight, taken = []
+  const named = [...nodes.values()].filter(n => n.label).map(n => { n.s = n.p ? n.p.clone().project(cam) : null; return n })
+  for (const n of named.sort((a, b) => (b === picked) - (a === picked) || (a.s?.z ?? 9) - (b.s?.z ?? 9))) {   // near ones first; one that would lie on another is left out
+    const x = n.s && (n.s.x + 1) / 2 * w + 10, y = n.s && (1 - n.s.y) / 2 * h - 8
+    const ok = n.mesh.visible && n.s.z < 1 && !taken.some(([a, b, l]) => Math.abs(b - y) < 15 && x < a + l && a < x + n.d.name.length * 7)
+    n.label.hidden = !ok
+    if (!ok) continue
+    taken.push([x, y, n.d.name.length * 7])
+    n.label.style.transform = `translate(${x}px, ${y}px)`
+    n.label.className = n === picked ? 'on' : ''
+  }
+}
+
+const mid = l => l.length ? l.sort((a, b) => a - b)[l.length >> 1] : 0
+function facts(t) {
+  const of = k => shown.filter(n => n.d.kind === k), jobs = of('job'), lanes = of('lane'), count = s => jobs.filter(n => n.w.s === s).length
+  // which lanes hang together: through a shared file, or because one needs the other. A file that more than half of all lanes change ties nobody to anybody
+  const near = new Map(lanes.map(n => [n, new Set()])), laneOf = n => n.d.kind === 'lane' ? n : nodes.get('l:' + n.d.lane), hold = new Map()
+  const tie = (a, b) => { if (a !== b && near.has(a) && near.has(b)) { near.get(a).add(b); near.get(b).add(a) } }
+  for (const b of bonds) {
+    if (b.kind === 'file') hold.set(b.a, [...(hold.get(b.a) || []), b.b].filter(l => near.has(l)))
+    else if (b.kind === 'uses' || b.kind === 'after') tie(laneOf(b.a), laneOf(b.b))
+  }
+  for (const [f, ls] of hold) if (f.d.born <= t && ls.length <= Math.max(3, lanes.length / 2)) for (const a of ls) for (const b of ls) tie(a, b)
+  let parts = 0
+  const seen = new Set()
+  for (const l of lanes) { if (seen.has(l)) continue; parts++; const todo = [l]; while (todo.length) { const n = todo.pop(); if (!seen.has(n)) { seen.add(n); todo.push(...near.get(n)) } } }
+  const held = [...hold].filter(([f]) => f.d.born <= t).map(([, ls]) => ls.length)
+  const rows = [['Jobs', jobs.length], ['done', count('done')], ['worked on now', count('work')], ['for you, or not done', count('user')], ['Lanes', round.planned ? `${lanes.length}, planned ${round.planned}` : lanes.length],
+    ['Separate pieces', parts], ['Neighbours per lane', mid([...near.values()].map(s => s.size))],
+    ['Files shared by 2 lanes', held.filter(n => n === 2).length], ['by 3 lanes', held.filter(n => n === 3).length], ['by more', held.filter(n => n > 3).length], ['Merges', of('merge').length]]
+  if (round.grown) rows.push(['Jobs that changed lanes', round.moves])
+  $('facts').replaceChildren(...rows.flatMap(([a, b]) => { const x = document.createElement('dt'), y = document.createElement('dd'); x.textContent = a; y.textContent = b; return [x, y] }))
+}
+
+const MODE = { start: 'lanes formed by themselves at the start', always: 'lanes form by themselves all the time', joined: 'planned lanes, joined at random' }
+const STAGE = { scout: 'being listed', build: 'to be built', audit: 'to be checked', merge: 'to be merged', done: 'done', owner: 'waits for you', open: 'still growing' }
+function about(n) {
+  const d = n.d, box = $('about'), add = (tag, text, cls = '') => { if (text) { const e = document.createElement(tag); e.textContent = text; e.className = cls; box.append(e) } }
+  const kind = { job: 'Job in lane ' + d.lane, lane: `Lane of ${d.jobs} job${d.jobs === 1 ? '' : 's'}`, merge: 'Merge', file: `File that ${d.lanes} lanes change`, program: 'Where everything ends up' }[d.kind]
+  box.replaceChildren()
+  add('h2', d.name)
+  add('div', kind, 'dim')
+  add('p', d.what)
+  if (d.kind === 'file') add('p', bonds.filter(b => b.a === n).map(b => b.b.d.name).join(', '))
+  else if (d.kind !== 'program') add('p', n.w.s === 'work' ? `Now: ${n.w.by} (${n.w.model})` : n.w.s === 'done' ? (d.landed ? 'Checked and in the new program' : 'Done') : `Now: ${STAGE[d.stage] === 'done' ? 'not begun' : STAGE[d.stage] || d.stage}`)
+  for (const [a, b, by, , stage] of d.runs || []) add('div', `${stage}: ${by}, ${((b - a) / 60).toFixed(1)} min`, 'dim')
+  if (d.open) add('p', 'Open: ' + d.open)
+  $('info').hidden = false
+}
+
+const ray = new THREE.Raycaster(), spot = new THREE.Vector2()
+gl.domElement.addEventListener('pointerdown', e => down = [e.clientX, e.clientY])
+gl.domElement.addEventListener('pointerup', e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return   // it was a turn, not a click
+  ray.setFromCamera(spot.set(e.clientX / innerWidth * 2 - 1, 1 - e.clientY / innerHeight * 2), cam)
+  picked = ray.intersectObjects(shown.map(n => n.mesh))[0]?.object.userData || null
+  if (!picked) $('info').hidden = true
+  show()
+})
+$('close').onclick = () => { picked = null; $('info').hidden = true; show() }
+document.querySelectorAll('[data-kind]').forEach(b => b.onchange = () => { heat = 1; show() })
+
+const two = n => String(n).padStart(2, '0')
+function bar() {
+  const [a, b] = span(), t = Math.min(at, b), long = b - a >= 3600, m = n => long ? `${Math.floor(n / 3600)}:${two(Math.floor(n / 60) % 60)}` : `${Math.floor(n / 60)}:${two(Math.floor(n % 60))}`
+  if (document.activeElement !== $('at') || playing || at === Infinity) $('at').value = Math.round((t - a) / Math.max(1, b - a) * 1000)
+  $('clock').textContent = `${m(t - a)} of ${m(b - a)} ${long ? 'h' : 'min'}`
+  $('end').textContent = running() ? 'Now' : 'End'
+  $('end').disabled = at === Infinity
+}
+function stop() { playing = false; $('play').textContent = 'Play'; if (at >= span()[1]) at = Infinity }
+$('at').oninput = e => { stop(); const [a, b] = span(); at = +e.target.value >= 1000 ? Infinity : a + (b - a) * e.target.value / 1000; bar(); show() }
+$('end').onclick = () => { stop(); at = Infinity; bar(); show() }
+$('play').onclick = () => {
+  if (playing) return stop()
+  if (at === Infinity) { at = span()[0]; for (const n of nodes.values()) { n.p = null; n.mesh.visible = false; n.v.set(0, 0, 0) } }   // grows anew from nothing
+  playing = true; $('play').textContent = 'Pause'
+}
+$('pick').onchange = e => { byHand = true; open(e.target.value) }
+
+function open(k) { key = k; version = 0; round = null; clear(); playing = false; $('play').textContent = 'Play'; at = Infinity; look() }
+
+let busy = false
+async function look() {
+  if (busy) return
+  busy = true
+  try {
+    list = await (await fetch('/rounds')).json()
+    const box = $('pick'), text = JSON.stringify(list.map(r => [r.key, r.name, r.state, r.source]))
+    if (box.dataset.was !== text && document.activeElement !== box || !box.options.length) {
+      box.replaceChildren(...list.map(r => new Option(`${r.name}${r.source ? ' (' + r.source + ')' : ''}, ${new Date(r.start * 1000).toLocaleDateString()}, ${r.state}`, r.key)))
+      box.dataset.was = text
+    }
+    const best = list.find(r => r.state === 'running') || list[0]
+    if (best && (!key || !byHand && best.state === 'running')) if (key !== best.key) { key = best.key; version = 0; clear() }   // a round that starts is shown at once, unless one was picked by hand
+    box.value = key
+    const r = list.find(r => r.key === key)
+    $('empty').hidden = !!r
+    $('empty').textContent = 'No round yet. Start one with Big Boss: it shows up here by itself.'
+    if (!r) return
+    if (r.v !== version) {
+      const k = key, got = await (await fetch('/round/' + k)).json()
+      if (k === key) { version = r.v; take(got) }
+    } else if (r.state === 'running' && at === Infinity && !playing) show()
+    if (!round) return
+    $('state').textContent = [r.state[0].toUpperCase() + r.state.slice(1), MODE[round.grown] || 'every task is a lane', round.cells ? 'simple workers' : ''].filter(Boolean).join(', ')
+    if (!playing) bar()
+  } catch (e) {
+    $('state').textContent = 'No connection: is the viewer window still open? ' + e.message
+  } finally { busy = false }
+}
+
+function size() { gl.setSize(innerWidth, innerHeight); cam.aspect = innerWidth / innerHeight; const by = innerWidth > 760 ? 150 : 0; cam.setViewOffset(innerWidth, innerHeight, -by, 30, innerWidth, innerHeight); cam.updateProjectionMatrix(); dirty = true }
+addEventListener('resize', size)
+size()
+look()
+setInterval(look, 2000)
+requestAnimationFrame(draw)
+</script>
+</body>
+</html>
