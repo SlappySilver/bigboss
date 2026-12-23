@@ -103,7 +103,7 @@ What the agent runs for you (`python gate.py <command>`):
 | `go plan.json` | Reads your ticks and opens that round. |
 | `round start --name <round>` | Locks the round. No new task goes in until it ends. |
 | `crew` | Says who to launch or wake now, by the count of jobs that wait. |
-| `watch` | The same, but it waits until somebody is needed. |
+| `watch` | The same, but it waits until somebody is needed or the next line to you is due. |
 | `release <helper>` | Puts the job of a helper that is gone back on the list. `--unknown-type`: the app does not know the light helper yet, use full ones. |
 | `amend <job> --note / --after / --covered-by / --settled` | Corrects a job nobody has begun, or takes an open point off the report that a later job settled. |
 | `compare [<folder>]` | After the merge: every changed file the real program does not hold yet, and files that should be gone. |
@@ -168,8 +168,8 @@ More helpers at once finish sooner and cost more: the number you tick is that ch
 
 ## Tested on
 
-- Windows 11 with Python 3.12: 538 test cases pass (2026-12-23).
-- Linux (WSL2) with Python 3.13: 531 test cases pass (2026-12-23).
+- Windows 11 with Python 3.12: 547 test cases pass (2026-12-23).
+- Linux (WSL2) with Python 3.13: 540 test cases pass (2026-12-23).
 - Mac: never run. The memory read for Mac is untried.
 
 The plugin install itself (the two `claude plugin` commands) has not been tried on a clean machine.

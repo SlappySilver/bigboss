@@ -15,7 +15,7 @@ PreToolUse hook runs this file with no arguments (JSON on stdin). The dispatcher
     round start --name <r> / round end   lock the round (no new task until `round end`) / open it again
     report                      take the dispatcher's words from <board>/jobs/report.json; after `round end` print the report again
     crew                        who to launch or wake now, by the count of jobs that wait
-    watch                       the same, but it waits until there is somebody new (run it in the background)
+    watch                       the same, but it waits up to 100 s for somebody new or for the next line to the user (run it in the foreground, again and again)
     amend <job> --settled "<by what>"
                                 a later job settled its open point, or did this job of the next-round list: off the report
     release <helper> [--unknown-type]
@@ -164,7 +164,7 @@ LONG, SILENT = 45 * 60, 5 * 60   # seconds on one job, or without taking one, be
 STUCK = 10 * 60    # a holder of files others wait for, without a change in them for so long: the dispatcher is told
 TURN_MS = 300000   # a command longer than this is not run while others may wait for the same file
 SPARE, WARM = 10, 90   # GB that stay free when heavy things are started (at most 15 % of the PC); seconds until a started one shows in the PC's own number
-JOIN_WAIT, WATCH_WAIT = 540, 3600   # seconds one `join` / `watch` call waits before it says so (a shell command may take 600 at most)
+JOIN_WAIT, WATCH_WAIT = 540, 100   # seconds one `join` / `watch` call waits before it says so (a shell command may take 600 at most, 120 when nobody says more; and the user's own words wait for the end of a `watch`)
 SEEN = 60          # one in line who has not asked for this many seconds was cut off: it keeps its place, but holds nobody up
 DOES = {'scout': 'haiku', 'tie': 'opus', 'build': 'sonnet', 'audit': 'opus', 'merge': 'opus'}   # who does a job in which stage
 OVER = ('done', 'cancelled', 'split', 'owner')   # stages with nothing left to do here (split: its jobs took over; owner: only the user can go on)
@@ -172,6 +172,7 @@ ON = ('open', 'working', 'woken')         # states of a helper that takes a plac
 NAMES = {'haiku': 'Haiku', 'sonnet': 'Sonnet', 'opus': 'Opus'}
 GROUP = 3          # lanes or groups that one merge puts together (a guess, not measured)
 GIVES_MAX = 600    # characters of shared info one job may give
+AGAIN = 'Then run `watch` again in the foreground, in this same turn and without a word: every turn that ends puts a message on the user\'s screen.'
 UPDATE_GAP = 300   # seconds between two lines to the user in a round (round pt19 sent 70 in half an hour)
 WHOLE = 'WHOLE'    # no job has this name: <board>/jobs/WHOLE.open.md lists what nobody could prove
 WIDE = re.compile(r'\bfind\s+(-[LHP]\s+)?["\']?(/([a-z]|mnt/[a-z])?/?|[a-z]:[/\\]*|~/?|\$HOME/?)["\']?(\s|$)'
@@ -216,6 +217,7 @@ RULES
    timeout 600000. No loop that watches its output file, no sleep: {wait} ends when the log ends with a line EXIT <code>
    (<tests> > <log> 2>&1; echo "EXIT $?" >> <log>).
 7. Search only in the folders of the round, never a whole drive. Delete only what you made yourself: another helper's folder or output is not yours.
+   Test output goes into a folder of your own job, never one the lane or the project shares. Stop only a program you started: by its number, or by your job's folder in its command line, never by the name of the program or test.
 NOTES (the file your job names, under 300 words, these lines in this order; a builder and a checker add STAND-INS: <what stands in for which job's part, or none>; a merger adds SEAM FAULTS: <how many things did not fit between the parts, 0 when all did>)
 RESULT: <done, not done, why>
 EVIDENCE: <the command or probe and what it printed>
@@ -224,7 +226,7 @@ NOT VERIFIED: <list, or none>
 THEN hand it on:
 {done}
 (something the user asked for is missing: add --not "<what>"; it is done and something is left to look at: --open "<what>")
-Before a page server, a browser, an export or a full test run: {heavy}
+Before a page server, a browser, an export or a full test run (RULES.md names the project's own line for memory: stand only in that one, two lines block each other): {heavy}
    It waits for free memory. Stop the thing when you are through, then the same with off instead of the number.
 A number others could pick too (a switch bit, a table slot): reserve it first: {claim}
 Something the others of your lane must know: {pin}
@@ -784,9 +786,12 @@ def _stop(data, sid):
         return '' if sid not in owed else ('The round report did not go out word for word, so rounds cannot be compared. Your whole next message is exactly this text, '
                                            f"with nothing before or after it:\n{o['text']}")
     x = _live(_load('stamp.json'), sid)
-    if x and not data.get('stop_hook_active') and len(msg) > QUIET_MAX and not _load('spoke.json').get(sid) and not all(it['stage'] in OVER for it in x['items'].values()):
-        return f'That message was too long for a working round: every update looks the same. Do not repeat it. Your whole next message, and every later update, is the UPDATE line:\n{_update(x, sid)}'
-    return ''
+    if not x or data.get('stop_hook_active') or x.get('small') or all(it['stage'] in OVER for it in x['items'].values()):
+        return ''
+    if len(msg) > QUIET_MAX and not _load('spoke.json').get(sid):
+        return f'That message was too long for a working round: every update looks the same. Do not repeat it. Every update is the UPDATE line, here: {_update(x, sid)}\nWrite that line, then run `watch` in the foreground.'
+    # round pt20: every helper that ended woke the session, and 53 of 70 turns said only "-"; notices that come while `watch` runs need no turn of their own
+    return '' if x.get('stop') or not _at_work(x) else 'Jobs are open and helpers work: do not end your turn. Run `watch` in the foreground, without a word. What you wrote went out: do not repeat it.'
 
 
 def _update(x, sid):
@@ -799,7 +804,7 @@ def _update(x, sid):
 
 def _verdict(it):
     """What became of one job: the word of the last level that had it, never an older note."""
-    if it['stage'] in ('cancelled', 'split', 'owner'):
+    if it['stage'] in ('cancelled', 'split') or it['stage'] == 'owner' and it.get('open'):   # its question answered: judged like any other
         return it['stage']
     return ('covered' if it.get('covered') else 'done') if not it.get('open') else 'not done' if it.get('short') else 'open'
 
@@ -1521,7 +1526,8 @@ def _board(x):
         fam = _family(items, t)
         jobs = [k for k in fam if items[k]['stage'] == 'done']
         if jobs and all(items[k]['stage'] in OVER and 'of' not in items[k] for k in fam):
-            new(f'{t}-check', stage='audit', what=f"Check of {t}: {items[t]['what'] if t in items else ''}", of=jobs, screen=any(items[j].get('screen') for j in jobs),
+            note = x.get('early', {}).pop(f'{t}-check', '')
+            new(f'{t}-check', stage='audit', **({'note': note} if note else {}), what=f"Check of {t}: {items[t]['what'] if t in items else ''}", of=jobs, screen=any(items[j].get('screen') for j in jobs),
                 words=items[t]['words'] if t in items else '', **{'from': t})
     ripe = [k for k, it in items.items() if 'of' in it and it['stage'] == 'done' and not (it.get('landed') or it.get('merge') or it.get('whole'))]
     # a lane that waits for another one to be in the new program cannot be waited for: that would be a circle
@@ -1673,7 +1679,7 @@ def _quiet(x):
         return f"ALL JOBS ARE JOINED: every lane is checked and in the new program. STEP 7, the final audit. Start with {_notes(x, WHOLE, 'open')}."
     if not _at_work(x):
         return 'STALLED: jobs are left and nobody works on them. Tell the user what blocks.'
-    return 'Nothing to launch: every waiting job has its helper. Run `watch` in the background and end your turn.'
+    return 'Nothing to launch: every waiting job has its helper. Run `watch`.'
 
 
 def _state(x):
@@ -2216,6 +2222,44 @@ def _inside_names(root):
     return [n.replace(chr(92), '/') for n in _held(root)]
 
 
+def _behind(x, it, to):
+    """The files of a group that lack what a merge put into the new program after their lanes began (round pt20: three groups went on with the older ones)."""
+    out, landed = [], x.get('landed', {})
+    owner = {n: t for t in landed for n in _snapped(x, t, 'lane')}
+    for n in (n for n in _inside_names(to) if n in owner):
+        here, there, real = (os.path.join(d, n) for d in (to, x['joined'], x['real']))
+        if landed[owner[n]] < min((_begun(x, t) for t in it['lanes'] if os.path.exists(os.path.join(_lane_dir(x, t), n))), default=0) or not os.path.exists(there):
+            continue
+        texts = [_lines(p) for p in (here, there, real)]
+        h, j, r = map(_tally, texts)
+        gone = [l for l in {**r, **j} if (h.get(l, 0) < j.get(l, 0) if j.get(l, 0) > r.get(l, 0) else h.get(l, 0) > j.get(l, 0) if j.get(l, 0) < r.get(l, 0) else False)]
+        if gone or None in texts and not _equal(here, there):
+            here, there, real = (p.replace(chr(92), '/') for p in (here, there, real))
+            out.append(f"{n}: {here} is older than what {owner[n]} put into the new program, {there}{f' (such as: {gone[0][:80]})' if gone else ''}, the original is {real}")
+    return out
+
+
+def _still_named(x):
+    """The files of the program that still name one the round takes out (round pt20: the build list did, and the real build would have failed)."""
+    names, seen, out = {os.path.basename(n): n for n in _gone(x)}, {n.replace(chr(92), '/') for n in _gone(x)}, []
+    if not names:
+        return out
+    pat = re.compile(rb'(?<![\w.-])(' + b'|'.join(re.escape(n.encode()) for n in names) + rb')(?![\w-])')
+    for root in (x['joined'], x['real']):
+        for n in _inside_names(root):
+            p = os.path.join(root, n)
+            # shortcut: files up to 256 KB, lists and code are smaller; raise it when a list is missed
+            if n in seen or n == DELETED or os.path.getsize(p) > 2 ** 18:
+                continue
+            seen.add(n)
+            with open(p, 'rb') as f:
+                b = f.read()
+            m = None if b'\0' in b else pat.search(b)
+            if m:
+                out.append(f'{n} names {names[m[1].decode()]}')
+    return out
+
+
 def bring(pid, i, session):
     """Put the files of the checked lanes into their group, or into the new program, as far as nobody else changed them. The others are named: they are merged by hand."""
     import shutil
@@ -2251,8 +2295,12 @@ def bring(pid, i, session):
             elif not _equal(src, dst):
                 hand.append(f"{n}: {t} has {src.replace(chr(92), '/')}, {os.path.join(to, n).replace(chr(92), '/')} is from {owner.get(n, 'an earlier try')}, the original is {_under(x, i, n).replace(chr(92), '/')}")
     hand += [f'{n}: one lane takes it out ({DELETED}), another one changed it. Keep the file or the line, not both' for n in _gone(x, to) if os.path.exists(os.path.join(to, n))]
+    hand += [] if it.get('whole') else _behind(x, it, to)
     _keep_snap(x, i, 'brought', done)
     print(f"{put} files put into {to}." + (f"\nBY HAND, both sides stay ({len(hand)}):\n" + '\n'.join(hand) if hand else ' Nothing to merge by hand.'))
+    named = _still_named(x) if it.get('whole') else []
+    if named:
+        print(f"TAKEN OUT BUT STILL NAMED ({len(named)}): a build list or code among these has to change too:\n" + '\n'.join(named[:20]))
     return 0
 
 
@@ -2378,7 +2426,8 @@ def _finish(x, pid, i, a):
                 return why
             x.get('turns', {}).pop(i, None)
             it['after'] = list(dict.fromkeys([*it['after'], *back]))
-            x.setdefault('lost', []).append([f"{i} was begun before {', '.join(back)}, which it rests on", time.time() - h['t']])
+            if not mine:   # a part that was joined is work that stays
+                x.setdefault('lost', []).append([f"{i} was begun before {', '.join(back)}, which it rests on", time.time() - h['t']])
             it['holder'], h['item'], h['asked'] = None, None, None
             return ''
         end = s in ('audit', 'merge', 'tie')
@@ -2555,6 +2604,12 @@ def amend(i, session, note, after, by, settled=''):
         _save_stamp(st)
         print(f'{i} is settled: it is off the report.')
         return 0
+    if not it and note.strip() and not (after or by) and i.endswith('-check') and i[:-6] in _tasks(x['items']):
+        early = x.setdefault('early', {})   # the check comes when its lane is built
+        early[i] = '; '.join(t for t in (early.get(i), ' '.join(note.split())) if t)
+        _save_stamp(st)
+        print(f'{i} is not on the list yet: whoever gets it reads the note.')
+        return 0
     bad = (f'{i} has no open point and waits for no next round' if settled.strip() else 'no such job in a round of this session' if not it else
            'a word on it is needed: --note, --after or --covered-by' if not (note or after or by) else
            f"it is {it['stage']}" if it['stage'] not in DOES else
@@ -2589,15 +2644,15 @@ def look(session, watching=False):
     _crew(x)
     orders, quiet, now = _orders(x, fresh=watching), _quiet(x), time.time()
     say = now - x.get('said', 0) >= UPDATE_GAP
-    if watching and not orders and quiet.startswith('Nothing'):
+    if watching and not orders and not say and quiet.startswith('Nothing'):
         _save_stamp(st)
         return None
     x['said'] = now if say else x['said']
     _save_stamp(st)
     if not watching and any(h.get('item') for h in x['men'].values()):
         print('IN HAND: ' + ', '.join(f"{h['item']} {i}" for i, h in x['men'].items() if h.get('item')))
-    print((_state(x) + '\nUPDATE (the only text that goes to the user while jobs are open): ' + _update(x, session) if say else _state(x) + '\nNO UPDATE NOW: the user had one a moment ago. End this turn with a single "-".')
-          + '\n' + (orders or quiet) + ('\nThen run `watch` again in the background.' if orders else ''))
+    print((_state(x) + '\nUPDATE (write exactly this line to the user, nothing else): ' + _update(x, session) if say else _state(x) + '\nNO UPDATE NOW: write nothing.')
+          + '\n' + (orders or quiet) + (f'\n{AGAIN}' if orders else ''))
     return 0
 
 
@@ -3198,7 +3253,7 @@ if __name__ == '__main__':
         wait, step = (JOIN_WAIT, 3) if a[0] != 'watch' else (WATCH_WAIT, 15)
         code = _patient(lambda: cli(a) if a[0] != 'watch' else look(_opt(a, '--session'), True), wait, step)
         if code is None:
-            print(_place(a) if a[0] == 'join' else _heavy_place(a) if a[0] == 'heavy' else 'Nobody new in an hour. Run `crew`, then `watch` again.')
+            print(_place(a) if a[0] == 'join' else _heavy_place(a) if a[0] == 'heavy' else f'Nobody new. {AGAIN}')
         sys.exit(code or 0)
     if a:
         with _lock(60):

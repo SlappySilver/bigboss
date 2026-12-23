@@ -952,6 +952,14 @@ o = crew('tj')
 ok('an hour on a job: LOOK, but not for one that stands in line', f"LOOK: {holder('q3')} has had q3" in o and f"LOOK: {holder('q2')}" not in o, o)
 unlock()
 
+
+def inside(code, *a):
+    """A piece of code with the gate loaded: what it printed."""
+    r = subprocess.run([sys.executable, '-X', 'utf8', '-c', 'import builtins, os, sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import gate\n' + code, tmp, *a],
+                       capture_output=True, text=True, encoding='utf8')
+    return (r.stdout + r.stderr).strip()
+
+
 # 2: nothing to join
 builds('n1', 'n2', 'n3', 'n4')
 join('n1', 'x.c')
@@ -962,6 +970,9 @@ c, o = closed('n3', '--not', 'the merge')
 ok('what is handed on unjoined is called so', 'NOT JOINED: the merge' in item('n3')['open'], str(item('n3')))
 c, o = closed('n4', '--owner', 'which colour do you want')
 ok('only the user can go on with it: nobody gets the job, and the report says what it waits for', c == 0 and item('n4')['stage'] == 'owner' and 'waits for the user' in item('n4')['open'], o)
+run('amend', 'n4', '--settled', 'blue', '--session', 'tj')
+o = inside("x = [p for p in gate._load('stamp.json')['plans'] if p['session'] == 'tj'][-1]; print(gate._report(x, 't', None, [], 'zz')[0])")
+ok('its question answered: the report can be made, and nothing waits for the user', '## Round t: report' in o and 'waits for you' not in o and 'KeyError' not in o, o)
 closed('n1')
 finish('tj')
 c, o = run('round', 'end', '--session', 'tj', '--nothing-lost', 'x')
@@ -1017,6 +1028,7 @@ note('more', 'build')
 c, o = done(p, 'more', 'td', '--after', 'else')
 x = state('td')
 ok('a job that rests on an unjoined one is handed back, and waits', c == 0 and x['items']['more']['stage'] == 'build' and not x['items']['more'].get('holder') and 'else' in x['items']['more']['after'], o)
+ok('nothing of it was joined: its time was lost', any('more was begun before else' in l[0] for l in x.get('lost', [])), str(x.get('lost')))
 note('else', 'build')
 c, o = done(q, 'else', 'td', '--after', 'more')
 ok('two that would wait for each other: refused', c == 1 and 'circle' in o, o)
@@ -1124,12 +1136,23 @@ why = stop(long, 'pa')
 ok('a long update in a working round: sent back once, with the one line to use', 'UPDATE line' in why and '**Round pa1, ' in why and 'jobs done' in why and not stop(long, 'pa', stop_hook_active=True), why)
 edit('pa', lambda x: x.update(said=time.time()))
 o = crew('pa')
-ok('the user had a line a moment ago: no second one', 'NO UPDATE NOW' in o and 'UPDATE (' not in o and not stop('-', 'pa'), o)
+ok('the user had a line a moment ago: no second one, and nothing else either', 'NO UPDATE NOW: write nothing' in o and 'UPDATE (' not in o, o)
+go_all('pa')
+why = stop('-', 'pa')
+ok('helpers are at work: the turn does not end, once', 'do not end your turn' in why and '`watch`' in why and not stop('-', 'pa', stop_hook_active=True), why)
+w = subprocess.Popen([sys.executable, GATE, 'watch', '--session', 'pa'], stdout=subprocess.PIPE, text=True)
+time.sleep(3)
+o1 = '' if w.poll() is None else w.communicate()[0]
+w.kill()
+w.wait()
+edit('pa', lambda x: x.update(said=time.time() - 400))
+o2 = run('watch', '--session', 'pa')[1]
+ok('watch says nothing while nothing is new, and ends when the next line to the user is due', not o1 and 'UPDATE (' in o2 and '**Round pa1' in o2, o1 + o2)
 edit('pa', lambda x: x.update(said=time.time() - 400))
 line = re.search(r'UPDATE \(.*?\): (.*)', crew('pa'))
-ok('`crew` prints that line, and it goes through', bool(line) and not stop(line[1], 'pa'), str(line))
+ok('`crew` prints that line, and it is not too long', bool(line) and 'too long' not in stop(line[1], 'pa'), str(line))
 said('what is the beam made of?', 'pa')
-ok('an answer to the user may be longer', not stop(long, 'pa'))
+ok('an answer to the user may be longer, and the round is watched again after it', 'too long' not in stop(long, 'pa') and '`watch`' in stop(long, 'pa'))
 finish('pa')
 run('lesson', '--round', 'pa1', '--wrong', 'x', '--now', 'y')
 c, o = run('round', 'end', '--session', 'pa', words=False)
@@ -1304,6 +1327,11 @@ c, o = run('bring', two, 'merge-2', '--session', 'ow')
 c2, o2 = run('bring', two, 'merge-2', '--session', 'ow')
 ok('a group has a folder of its own, the new program is not touched; run twice: nothing is put in again', c == 0 and '2 files put into' in o and 'merge-2' in o and '0 files put into' in o2
    and os.path.exists(os.path.join(GROUPED, 'c.c')) and not os.path.exists(os.path.join(JOINED, 'c.c')) and 'from b1' not in open(os.path.join(JOINED, 'shared.c')).read(), o + o2)
+ok('a file of the group is older than what came into the new program meanwhile: by hand, until it holds both', all('BY HAND' in t and 'is older than what A put into' in t and 'from a1' in t and 'c.c:' not in t for t in (o, o2)), o + o2)
+write('shared.c', 'one\nfrom a1\ntwo\nfrom a2\nthree\nfrom b1\n', GROUPED)
+o = run('bring', two, 'merge-2', '--session', 'ow')[1]
+ok('both are in: nothing by hand is left', 'Nothing to merge by hand' in o, o)
+write('shared.c', 'one\ntwo\nthree\nfrom b1\n', GROUPED)
 keep = open(os.path.join(GROUPED, 'c.c'), 'rb').read()
 lc = os.path.join(JOINED + '_lanes', 'C', 'c.c')
 open(lc, 'wb').write(b'\0picture of C')
@@ -1363,6 +1391,7 @@ c, o = done(p, 'w1', 'tj', '--after', 'w2')
 x = state('tj')
 ok('it joins what works and hands the rest back; its files are free again', c == 0 and x['items']['w1']['stage'] == 'build' and not holder('w1') and x['items']['w1']['after'] == ['w2'] and not x['turns'].get('w1')
    and x['joins'][-1]['job'] == 'w1', o)
+ok('a half that was joined is no lost time', not any('w1 was begun before' in l[0] for l in x.get('lost', [])), str(x.get('lost')))
 closed('w3', '--nothing', 'x')
 note('w2', 'build')
 q = holder('w2')
@@ -1403,6 +1432,8 @@ def checked(t, sid):
 
 put_('gone.c', 'one\ntwo\n')
 put_('back.c', 'the original\n')
+put_('list.txt', 'back.c gone.c\n')
+put_('other.txt', 'begone.c gone.cpp\n')
 lanes3('a1')
 hand_on(holder('a1', 'a1'), 'a1')
 tick(cancel_q('A'), 'Yes', 'a1')
@@ -1410,7 +1441,10 @@ c, o = run('cancel', 'A', '--session', 'a1')
 ok('a cancelled task: what was built of it is not checked or merged', c == 0 and item('a1', 'a1')['stage'] == 'cancelled' and 'A-check' not in state('a1')['items'] and 'TOO LATE' not in o, o)
 lane('b1', 'gone.c', 'one\ntwo\nfrom B\n', 'a1')
 lane('c1', '_deleted.txt', 'gone.c\n', 'a1')
+c, o = run('amend', 'B-check', '--note', 'look at the lamp', '--session', 'a1')
+c2, o2 = run('amend', 'Z-check', '--note', 'x', '--session', 'a1')
 p = checked('B', 'a1')
+ok('a note for a check that is not on the list yet waits for it; a check of no task: refused', c == 0 and c2 == 1 and 'B-check' not in o2 and item('B-check', 'a1').get('note') == 'look at the lamp', o + o2)
 note('B-check', 'audit')
 c, o = done(p, 'B-check', 'a1', '--owner', 'red or blue')
 ok('a question for the user does not hold the lane up; it waits for the lane that is still being built', c == 0 and 'REST' in o and 'waits for the user: red or blue' in item('B-check', 'a1')['open'], o)
@@ -1431,6 +1465,7 @@ c2, o2 = run('cancel', 'B', '--session', 'a1')
 ok('a merge cannot be cancelled; a task that is being merged is too late, and that is said', c == 1 and 'only puts B, C together' in o and c2 == 0 and 'TOO LATE for B' in o2, o + o2)
 q = holder('merge-1', 'a1')
 c, o = run('bring', q, 'merge-1', '--session', 'a1')
+ok('a file goes out and a list still names it: said at the merge, by its whole name only', 'STILL NAMED (1)' in o and 'list.txt names gone.c' in o and 'other.txt' not in o, o)
 note('merge-1', 'merge')
 c2, o2 = done(q, 'merge-1', 'a1', '--tests', tests_log())
 os.remove(os.path.join(JOINED, 'gone.c'))
@@ -1500,13 +1535,6 @@ ok('the check of something seen on screen or made with an add-on tool gets a ful
 unlock()
 
 # ---- audit run 3
-def inside(code, *a):
-    """A piece of code with the gate loaded: what it printed."""
-    r = subprocess.run([sys.executable, '-X', 'utf8', '-c', 'import builtins, os, sys; sys.dont_write_bytecode = True; sys.path.insert(0, sys.argv[1]); import gate\n' + code, tmp, *a],
-                       capture_output=True, text=True, encoding='utf8')
-    return (r.stdout + r.stderr).strip()
-
-
 o = inside("""gate._dump('x-test.json', {'a': 1})
 real, n = open, [0]
 def busy(*a, **k):

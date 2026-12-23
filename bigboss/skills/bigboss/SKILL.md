@@ -86,13 +86,14 @@ is refused: tell the user. `G disk <GB>` changes the limit, only on their word.
    round goes on with full helpers. The gate writes the brief. Keep the agent id each launch returns, by name.
 2. WAKE NOW: SendMessage the printed sentence to those helpers (by agent id); the job named behind each is held for it. They know the project already. One who
    is at work can be named too: its job went back on the list because it has to wait for a new one.
-3. Then run `G watch` in the background and end your turn. It ends the moment somebody has to be launched or woken; do 1 to 3
-   again. One watch at a time.
-4. A helper that ends with `RESTING: <name>` needs nothing: no command, no line to the user, only `-`. One that ends with a question: answer it with SendMessage. One
+3. Then run `G watch` in the foreground, in the same turn, again and again until ALL JOBS ARE JOINED. It ends when somebody has to be launched or woken, when the user gets the
+   next line, or after 100 s; do 1 to 3 again. Do not end your turn in between: every turn that ends puts a message on the user's screen.
+4. Notices of helpers arrive while `watch` runs. `RESTING: <name>` needs nothing: no command, no text. One that ends with a question: answer it with SendMessage. One
    that ended any other way, or that LOOK names and is gone: `G release <name>`; its job goes back on the list. The same for one
    that could not be launched.
 5. A waiting job is wrong, needs another one first, or was done by a joined one: `G amend <job> --note ".." | --after <job> |
-   --covered-by <job>`. New work still waits for the next round.
+   --covered-by <job>`. A note for a lane's check goes to `<task>-check`, also before that check
+   is on the list. New work still waits for the next round.
    What builders find goes on that list too (`jobs/next.round.json`, and into the report): nothing is ever added to a working round. A builder
    over thirty minutes is told by the gate to join what works; what is then missing shows as not done.
 6. ROUND STOPPED: a protected folder changed. Tell the user at once, with the files and jobs it names. Repair nothing without their word.
@@ -111,9 +112,8 @@ it all together", and "a Crystaline structure of agents": every task is a lane a
   `joined`, with the whole build and all tests. A lane that breaks its group goes back alone, the others go on.
 Nobody waits. There is no limit on helpers but the one of the app and the number ticked. You never hold one back for another.
 
-Quiet: from the start until ALL JOBS ARE JOINED you write NO text between tool calls. A turn ends with the UPDATE line `crew` and `watch` print and
-nothing else, so every round reads the same; a longer message is sent back. They print it every five minutes at most: with NO UPDATE NOW, and after a
-notice that needs nothing (`RESTING: <name>`), the turn ends with a single `-`. The silence breaks for a direct question (1-2 lines), a box, or
+Quiet: from the start until ALL JOBS ARE JOINED you write NO text between tool calls. but the UPDATE line `crew` and `watch` print, every five minutes at most,
+word for word and nothing else, so every round reads the same; a longer message is sent back. NO UPDATE NOW means no text at all, not even a dot. The silence breaks for a direct question (1-2 lines), a box, or
 something broken that stops the round.
 
 A message from the user during the round is one of four, whatever its wording:
