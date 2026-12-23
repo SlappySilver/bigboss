@@ -149,7 +149,10 @@ class Rounds:
                         json.dump(r, f)
                     os.replace(t + '.tmp', t)
             for k in self.seen.get(p, (0, set()))[1] - keys:   # over, and cleared away
-                if k in self.all:
+                if k in self.all and not self.all[k]['go']:   # a plan that was changed or got its go: that one is another entry
+                    with self.lock:
+                        del self.all[k]
+                elif k in self.all:
                     self.all[k]['here'] = False
             self.seen[p] = ((s.st_mtime_ns, s.st_size), keys)
 

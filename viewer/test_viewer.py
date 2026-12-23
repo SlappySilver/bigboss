@@ -26,6 +26,9 @@ with tempfile.TemporaryDirectory() as T:
     os.makedirs(T + '/state')
     put = lambda d: open(T + '/state/stamp.json', 'w').write(json.dumps(d))
     R = viewer.Rounds([])
+    put({'plans': [{**x, 'go': False, 'go_msg': None}]})
+    R.look()
+    assert [q['state'] for q in R.list()] == ['not started']
     put({'plans': [x, {'broken': 1}]})
     R.look()
     assert [q['state'] for q in R.list()] == ['running']
