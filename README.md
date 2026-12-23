@@ -1,7 +1,7 @@
 # Big Boss (Claude Code plugin)
 
 Big Boss mode runs work as rounds. Every task is a lane, and everybody stays in theirs. Haikus list the jobs, as many Sonnets as there are
-jobs build them, and an Opus per lane checks it and merges it into the new program. The main session is the manager: it launches who is needed and reports.
+jobs build them, all at the same time, and Opuses check the lanes and merge them side by side into the new program. The main session is the manager: it launches who is needed and reports.
 
 A gate (a hook) stands between the main session and its helpers. With the mode on it refuses any helper launch that is
 not part of a round you ticked Start for, and it refuses the usual ways around the chart.
@@ -12,11 +12,16 @@ not part of a round you ticked Start for, and it refuses the usual ways around t
 only your tasks: no teams, no head-counts, no minutes.
 
 - A scout (one for three tasks) cuts each task into jobs, quickly. A task that is already done is only checked.
+- The scouts also write down what the jobs share: names, formats, units, values. One Opus reads all of it in a few minutes and makes both sides fit,
+  with an example that both sides test. The gate lists what is needed and not made, or made and not used, and that has to be settled before anybody builds on it.
+- Then everybody writes at the same time, against that shared info and not against finished code, with a stand-in for what is not there yet. When what a job gives
+  changes, the gate tells whoever builds on it. Only a job that can't be written before another is finished waits (deleting an old version, for example).
 - The gate counts the jobs that are free and says how many builders to add. The only limits are the app's own, your PC's memory, and the number you ticked.
 - Every builder works in a copy of its own and joins its tested job into the copy of its lane. Whoever finishes gets the next job of the lane at once.
-- A builder that needs an unfinished job never waits: it joins what works, puts the rest back on the list and ends. Whoever finishes the other job goes on with it.
-- When a lane is built, an Opus checks it, light and quick, then merges it into the new program, builds and tests. One merge at a time: lanes that are
-  ready meanwhile go in together with the next one. A lane that breaks the program goes back to be repaired; the others go in.
+- A builder that truly can't go on without an unfinished job doesn't wait either: it joins what works, puts the rest back on the list and ends. Whoever finishes the other job goes on with it.
+- When a lane is built, an Opus puts its parts together and checks it, light and quick.
+- Checked lanes are merged in groups of two or three, side by side, each with the tests it touches. Groups become bigger groups the same way. The last few go
+  into the new program, with the whole build and all tests. A lane that breaks its group goes back alone to be repaired; the others go on.
 - A merge is refused without a finished test log, and when lines of any lane got lost.
 - A task that comes after another starts when all of that one is in the new program. The job most others wait for goes first.
 - Nobody copies your program. The copies hold only the files that change, the rest is read from the original. They are deleted as soon as they are in,
@@ -80,7 +85,7 @@ it, and it cannot change the steps:
 2. It shows the chart, four lines: the tasks, what waits, the helpers, the measured times.
 3. A box comes up: start or change the chart, how much memory, how many helpers at once. Nothing starts before your tick.
 4. Scouts cut the tasks into jobs. Builders are added while the scouts still look.
-5. Each lane is checked and merged by an Opus as soon as it is built.
+5. Each lane is checked by an Opus as soon as it is built; checked lanes are merged side by side.
 6. The main session tries the new program, puts it into the real one, explains every time waster the gate measured, and sends the report.
 
 ## Commands
@@ -100,7 +105,7 @@ What the agent runs for you (`python gate.py <command>`):
 | `crew` | Says who to launch or wake now, by the count of jobs that wait. |
 | `watch` | The same, but it waits until somebody is needed. |
 | `release <helper>` | Puts the job of a helper that is gone back on the list. `--unknown-type`: the app does not know the light helper yet, use full ones. |
-| `amend <job> --note / --after / --covered-by` | Corrects a job nobody has begun. |
+| `amend <job> --note / --after / --covered-by / --settled` | Corrects a job nobody has begun, or takes an open point off the report that a later job settled. |
 | `compare [<folder>]` | After the merge: every changed file the real program does not hold yet, and files that should be gone. |
 | `report` | Takes the agent's own words for the report from one form and prints the report, the same shape every round. |
 | `final [--tests <log>] --used "..." --built <file>` | The proof of the final audit; without a log, the one of the last merge (or its reason why there are no tests). `round end` is refused without it. |
@@ -110,8 +115,8 @@ What the agent runs for you (`python gate.py <command>`):
 | `waste <W1> --cause ... --why "..." --now "..."` | Explains one time waster the gate measured. |
 | `lesson --round <name> --wrong "..." --now "..."` | Writes down what went wrong and what changes. |
 | `round end` | Ends the round, once its time wasters are explained and its lessons written, and prints the report. |
-| `take`, `join`, `done`, `bring` | What the helpers run: get a job, their turn at files of the lane copy, hand the job on, put checked lanes into the new program. |
-| `heavy`, `claim`, `pin` | What the helpers run: wait for free memory before something big, reserve a shared number, leave a note for the lane. |
+| `take`, `join`, `done`, `bring` | What the helpers run: get a job, their turn at files of the lane copy, hand the job on, put checked lanes into their group or the new program. |
+| `share`, `wait`, `heavy`, `claim`, `pin` | What the helpers run: say what a job gives to others, wait for a test log to end, wait for free memory before something big, reserve a shared number, leave a note for the lane. |
 | `python test_gate.py` | Proves the gate's rules in a temp folder. |
 
 ## Model versions
@@ -138,11 +143,12 @@ A plan names only the level (haiku, sonnet, opus). Claude Code picks the version
 
 The report at the end of a round shows:
 
-- a table of the minutes that held up the end: scouting, building, checking the lanes, merging, waiting for a helper, waiting for a turn at a shared
+- a table of the minutes that held up the end: scouting, agreeing on the shared info, building, checking the lanes, merging, waiting for a helper, waiting for a turn at a shared
   file, the final audit. The rows add up to the whole round.
 - the longest chain of jobs, and the minutes per level.
 - the time wasters: long waits, a job that took more than twice as long as the others, commands over 15 seconds, work that was
   cancelled or already done. The gate measures them, and the round cannot end until the agent has explained the six biggest.
+- the seams: how many tasks were sent back, how many things did not fit together and when that was found, loose ends, and files that too many tasks share.
 - your prompts: the words of yours that cost time, and how to say it better. The gate checks that you really wrote them.
 
 Commands that run in the background are not timed. For this the gate keeps your messages of the round in its state folder on
@@ -157,8 +163,8 @@ More helpers at once finish sooner and cost more: the number you tick is that ch
 
 ## Tested on
 
-- Windows 11 with Python 3.12: 508 test cases pass (2026-12-22).
-- Linux (WSL2) with Python 3.13: 501 test cases pass (2026-12-22).
+- Windows 11 with Python 3.12: 538 test cases pass (2026-12-23).
+- Linux (WSL2) with Python 3.13: 531 test cases pass (2026-12-23).
 - Mac: never run. The memory read for Mac is untried.
 
 The plugin install itself (the two `claude plugin` commands) has not been tried on a clean machine.

@@ -1,6 +1,6 @@
 ---
 name: bigboss
-description: Big Boss mode. Run work as rounds: every task is a lane, Haiku scouts list its jobs, as many Sonnets as there are jobs build them, and one Opus per lane checks it and merges it into the new program. Use when the user types /bigboss, says "big boss", "big boss mode", or asks for the Haiku/Sonnet/Opus pyramid. "/bigboss off" ends it.
+description: Big Boss mode. Run work as rounds: every task is a lane, Haiku scouts list its jobs, as many Sonnets as there are jobs build them all at the same time against shared info on the board, and Opuses check each lane and merge them side by side into the new program. Use when the user types /bigboss, says "big boss", "big boss mode", or asks for the Haiku/Sonnet/Opus pyramid. "/bigboss off" ends it.
 ---
 
 # Big Boss
@@ -47,13 +47,17 @@ find out what the work is, and the gate counts it. One line per task:
   round, because one agent does that alone. Then do it yourself; never raise the count or add tasks to get in. The scouts count again, and
   a round that turns out this small is closed before anything is built.
 - `what`: the sentence of step 2. `words`: the user's words for this task, when the plan's `words` hold more than this one.
-- `files`: the folder or files it is about, so its scout does not search. `after`: only a task it truly cannot start without.
-  `before`: a task that has to wait for this one. The final build or install comes `after` every task that changes it. No task
-  that only compiles or runs all tests: every merge does that. Every `after` makes the round longer: it waits until ALL of
-  the other task is built, checked and merged.
+- `files`: the folder or files it is about, so its scout does not search.
+- `uses`: tasks whose names, formats or values it needs. It does NOT wait for them: everybody writes at the same time, against the shared info on
+  the board. This is the normal case for two tasks that belong together.
+- `after`: only what cannot even be WRITTEN before the other is finished: it deletes the old way, checks the whole, or the user has to look first.
+  `before`: a task that has to wait for this one. Every `after` makes the round longer: it waits until ALL of the other task is built, checked and
+  merged. No task that only compiles or runs all tests: the last merge does that.
 
 And for the round:
-- `board`: the round's folder. Write its `RULES.md` once: safety rules, forbidden files, build traps, how many builds may run at once, and how a build
+- `board`: the round's folder. Write its `RULES.md` once: safety rules, forbidden files, build traps, how many builds may run at once, the real build's
+  command and settings (checks and merges use exactly those), that every job puts its test into a new file of its own (a test list that every lane has to change
+  is a seam for all of them: let the list collect its files by itself), and how a build
   and a test run with only the changed files: which setting, search path or argument makes them look in the work copy first, then in
   the lane copy (`<joined>_lanes/<task>`), then in `joined`, then in the real program, and where their output goes (into the work copy, never into the real program). A tool that
   insists on one whole folder gets links to the original for what it only reads, never for a file it writes. Builders join side by side when their
@@ -84,7 +88,7 @@ is refused: tell the user. `G disk <GB>` changes the limit, only on their word.
    is at work can be named too: its job went back on the list because it has to wait for a new one.
 3. Then run `G watch` in the background and end your turn. It ends the moment somebody has to be launched or woken; do 1 to 3
    again. One watch at a time.
-4. A helper that ends with `RESTING: <name>` needs nothing. One that ends with a question: answer it with SendMessage. One
+4. A helper that ends with `RESTING: <name>` needs nothing: no command, no line to the user, only `-`. One that ends with a question: answer it with SendMessage. One
    that ended any other way, or that LOOK names and is gone: `G release <name>`; its job goes back on the list. The same for one
    that could not be launched.
 5. A waiting job is wrong, needs another one first, or was done by a joined one: `G amend <job> --note ".." | --after <job> |
@@ -94,14 +98,22 @@ is refused: tell the user. `G disk <GB>` changes the limit, only on their word.
 6. ROUND STOPPED: a protected folder changed. Tell the user at once, with the files and jobs it names. Repair nothing without their word.
    Put back as it was, or a Yes in the printed box: `G crew` goes on.
 
-What the helpers do, so you know what you see: every task is a lane, and everybody stays in theirs. Haikus list the jobs, one Haiku for every three tasks. One Sonnet for every job that is free
-builds it in a copy of its own and joins it into the copy of the lane; one that needs an unfinished job joins what works, puts the rest back and ends.
-When nothing is left to build in a lane, an Opus checks it (about 15 minutes) and merges it into `joined`, with a build and the tests. Somebody is merging already: it
-ends, and the one who merges takes every checked lane next, together. A lane that breaks the program goes back to be repaired. Nobody waits. There is no limit on
-helpers but the one of the app and the number ticked. You never hold one back for another.
+7. An open point or a line of the next-round list was settled later: `G amend <job> --settled "<by what>"`, and it is off the report.
+
+What the helpers do, so you know what you see. The owner's words (2026-12-23): "They all just start writing ... we're going to merge anyway, so it's there job to put
+it all together", and "a Crystaline structure of agents": every task is a lane and holds to the others by what they share, on the board.
+- Haikus list the jobs, one Haiku for every three tasks, and what each job gives to others and uses from them.
+- One Opus reads that shared info of all lanes (about 5 minutes) and makes both sides fit, with one example that both sides test. The gate lists the loose ends: needed
+  and not made, made and not used. It is not done while one is left. Jobs that share nothing do not wait for it.
+- One Sonnet for every job, all at the same time, each in a copy of its own, with a stand-in for what is not there yet. What a job gives changes: `share`, and whoever uses it is told.
+- A lane with nothing left to build: an Opus puts its parts together and checks it (about 15 minutes).
+- Checked lanes are merged two or three at a time, side by side, each group with the tests it touches; groups become bigger groups the same way, and the last few go into
+  `joined`, with the whole build and all tests. A lane that breaks its group goes back alone, the others go on.
+Nobody waits. There is no limit on helpers but the one of the app and the number ticked. You never hold one back for another.
 
 Quiet: from the start until ALL JOBS ARE JOINED you write NO text between tool calls. A turn ends with the UPDATE line `crew` and `watch` print and
-nothing else, so every round reads the same; a longer message is sent back. The silence breaks for a direct question (1-2 lines), a box, or
+nothing else, so every round reads the same; a longer message is sent back. They print it every five minutes at most: with NO UPDATE NOW, and after a
+notice that needs nothing (`RESTING: <name>`), the turn ends with a single `-`. The silence breaks for a direct question (1-2 lines), a box, or
 something broken that stops the round.
 
 A message from the user during the round is one of four, whatever its wording:
@@ -120,7 +132,7 @@ under "Not proven".) Read `jobs/WHOLE.open.md`: every line nobody could prove. T
 names every file that is missing, differs or should be gone; `G compare <folder>` does it for another place it was installed to. All there:
 delete `joined`, and every test folder, log and old build of the round. `round end` is refused while a copy is left. The user has not agreed
 to the merge yet: `G round end --unmerged "<why>"`, and the report tells them where it lies. Then prove it: `G final [--tests <log>] --used "<first button> -> .. -> <result>" --built <file>`. Without --tests the log of the
-last merge counts; one of yours ends with a line `EXIT <code>`; the clicks are yours, with the real mouse; a fix after the tests needs them again. (Nobody may open the program: `--used "none: <why>"`.)
+last merge counts, when that one ran all of them; one of yours ends with a line `EXIT <code>`; the clicks are yours, with the real mouse; a fix after the tests needs them again. (Nobody may open the program: `--used "none: <why>"`.)
 Without it `round end` is refused.
 
 **STEP 8, THE TIME WASTERS AND LESSONS.** The owner's words (2026-12-21): "make a tracker that showed where all the time went at
@@ -147,6 +159,6 @@ that rests is woken before a new one is launched. `rounds.md`, `lessons.md` and 
 
 ## What each level catches
 
-A scout's finding is a claim, and its builder checks it. A builder's "done" is a claim until the Opus of its lane has checked it. That check is light and quick; the build and
-the tests of each merge are the proof that the lanes work together. What nobody could prove is reported as open. Read the clock in the step that
+A scout's finding is a claim, and its builder checks it. A builder's "done" is a claim until the Opus of its lane has checked it. That check is light and quick; the
+tests of each group, and the whole build with all tests at the end, are the proof that the lanes work together. What nobody could prove is reported as open. Read the clock in the step that
 writes a time.

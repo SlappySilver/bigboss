@@ -16,6 +16,8 @@ PreToolUse hook runs this file with no arguments (JSON on stdin). The dispatcher
     report                      take the dispatcher's words from <board>/jobs/report.json; after `round end` print the report again
     crew                        who to launch or wake now, by the count of jobs that wait
     watch                       the same, but it waits until there is somebody new (run it in the background)
+    amend <job> --settled "<by what>"
+                                a later job settled its open point, or did this job of the next-round list: off the report
     release <helper> [--unknown-type]
                                 that helper is gone, or was never launched: its job goes back on the list. --unknown-type: the app does not know the
                                 light helper yet (a session older than the plugin), so this round launches general-purpose ones
@@ -36,7 +38,10 @@ and every helper runs, with its own name (its brief holds the full commands):
     heavy <helper> <job> <GB> "<what>" | off
                                 before a page server, a browser, an export or a full test run: waits until the PC has that much memory to spare
     pin <helper> <job> "<text>"   something every later job of this lane shows
-    bring <helper> <merge>      put the files of the checked lanes into the new program; it names the ones to merge by hand
+    bring <helper> <merge>      put the files of the checked lanes into their group or the new program; it names the ones to merge by hand
+    share <helper> <its job> <job> "<text>" | --free | --uses <job>,<job>
+                                what a job makes for others (names, formats, units, values); whoever builds on it is told ("none": nothing). --free: it need not wait. --uses: what it builds on
+    wait <log>                  ends when a test log ends with EXIT <code>
     claim <helper> <job> <what> <number>
                                 reserve a shared number (a switch bit, a table slot) for this job
     done <helper> <job>         hand the job on; the answer is its next job, or REST. With it, when true:
@@ -61,17 +66,19 @@ and every helper runs, with its own name (its brief holds the full commands):
 A plan: {"task": "<the round's name>", "words": "<the user's own words>", "board": "<folder of the round's notes, with RULES.md>",
 "real": "<folder of the real program>", "joined": "<folder of the test copy: only the changed files, under the paths they have in real>", "protected": [folders nobody may change; [] = none; "!<folder>" leaves one inside out], "lesson_tags": [optional words: check prints only the lessons whose round name starts with
 one or whose text holds one], "lessons": "<how each earlier lesson that touches this round was applied>",
-"tasks": [{"id", "what": "<what gets built>", "words": optional, "files": optional, "after": optional [ids]}]}.
+"tasks": [{"id", "what": "<what gets built>", "words": optional, "files": optional, "uses": optional [ids], "after": optional [ids]}]}.
 No teams, no head-counts and no minutes: nobody knows them before a scout has looked.
 
 How a round runs. Every task is a lane; everybody stays in theirs, nobody waits, and the list of jobs is the board all of them work from:
-  - a Haiku lists the jobs of three tasks, quickly (board/jobs/<task>.jobs.json);
-  - nobody copies the program: a job's work copy (<joined>_work/<job>), the copy of a lane (<joined>_lanes/<task>) and the new program (joined) hold only
+  - a Haiku lists the jobs of three tasks, quickly (board/jobs/<task>.jobs.json), and what each job gives to others and uses from them: the shared info;
+  - one Opus reads the shared info of all lanes and makes it fit. Jobs that share nothing do not wait for that;
+  - then everybody writes at the same time, against the shared info and not against finished code. Only a job that cannot be written before another is finished waits ("after");
+  - nobody copies the program: a job's work copy (<joined>_work/<job>), the copy of a lane or a group (<joined>_lanes/<task or merge>) and the new program (joined) hold only
     changed files, the rest is read from "real". A copy is deleted when its work is in, and `round end` is refused while one is left;
-  - a Sonnet builds one job in its work copy, tests it and joins it into the copy of its lane, then takes the next free job of that lane. One that needs a job
-    that is not finished joins the part that works and puts the rest back on the list. Nothing free: it ends its turn;
-  - when a lane has nothing left to build, an Opus checks it, light and quick, in the copy of the lane. Then it merges it into the new program, builds and tests that. Somebody is
-    merging already: it ends its turn, and the one who merges takes every checked lane next, together. So there is one merge at a time, and nobody waits for it;
+  - a Sonnet builds one job in its work copy, tests it and joins it into the copy of its lane, then takes the next free job of that lane. Nothing free: it ends its turn;
+  - when a lane has nothing left to build, an Opus puts its parts together and checks it, light and quick, in the copy of the lane;
+  - checked lanes are merged in groups of up to GROUP that share files, side by side, each with the tests it touches; groups become bigger groups the same way. The last few go
+    into the new program, with the whole build and all tests. Whoever checked or merged a part puts it together with the next;
   - more work found on the way is written down for the next round, never added to this one; after JOB_MAX minutes a builder is told to join what works;
   - helpers are added by COUNT, per lane: one per SHARE jobs that are ready or in hand, up to the number the user ticked. One of the lane that ended its turn is woken,
     with what it already knows, before a new one is launched;
@@ -128,7 +135,7 @@ SHELL_KEYS = ('command', 'input', 'code')                                       
 # gate.py needs a command word after it: without one it reads a hook call from its input, and a piped line would be
 # taken for the user's own message. Only the flags -X utf8 and -B: -i would run piped code inside the gate.
 RUN_GATE = (r'python[\d.]*(\.exe)?["\']?[ \t]+(-x[ \t]+utf8[ \t]+|-b[ \t]+)*["\']?[^\s"\'<>|;&]*skills/bigboss/'
-            r'(gate\.py["\']?[ \t]+(on|off|next|ask|new|check|go|round|crew|watch|release|amend|claim|heavy|final|report|disk|compare|bring|pin|take|join|done|cancel|lesson|waste|--help)\b|test_gate\.py)')
+            r'(gate\.py["\']?[ \t]+(on|off|next|ask|new|check|go|round|crew|watch|release|amend|claim|share|wait|heavy|final|report|disk|compare|bring|pin|take|join|done|cancel|lesson|waste|--help)\b|test_gate\.py)')
 HOME_SETTINGS = r'(~|\$home|\$env:userprofile|%userprofile%|users/[^/\s"\']+)/(\.claude|claude~\d)/settings'
 SETTINGS = ('settings.json', 'settings.local.json')   # in ANY .claude folder: a project's own file can carry hook switches
 # shortcut: reads words, so `grep claude -r .` is refused too; narrow it when that costs real work
@@ -159,30 +166,38 @@ TURN_MS = 300000   # a command longer than this is not run while others may wait
 SPARE, WARM = 10, 90   # GB that stay free when heavy things are started (at most 15 % of the PC); seconds until a started one shows in the PC's own number
 JOIN_WAIT, WATCH_WAIT = 540, 3600   # seconds one `join` / `watch` call waits before it says so (a shell command may take 600 at most)
 SEEN = 60          # one in line who has not asked for this many seconds was cut off: it keeps its place, but holds nobody up
-DOES = {'scout': 'haiku', 'build': 'sonnet', 'audit': 'opus', 'merge': 'opus'}   # who does a job in which stage
+DOES = {'scout': 'haiku', 'tie': 'opus', 'build': 'sonnet', 'audit': 'opus', 'merge': 'opus'}   # who does a job in which stage
 OVER = ('done', 'cancelled', 'split', 'owner')   # stages with nothing left to do here (split: its jobs took over; owner: only the user can go on)
 ON = ('open', 'working', 'woken')         # states of a helper that takes a place; the others: resting, gone
 NAMES = {'haiku': 'Haiku', 'sonnet': 'Sonnet', 'opus': 'Opus'}
+GROUP = 3          # lanes or groups that one merge puts together (a guess, not measured)
+GIVES_MAX = 600    # characters of shared info one job may give
+UPDATE_GAP = 300   # seconds between two lines to the user in a round (round pt19 sent 70 in half an hour)
 WHOLE = 'WHOLE'    # no job has this name: <board>/jobs/WHOLE.open.md lists what nobody could prove
+WIDE = re.compile(r'\bfind\s+(-[LHP]\s+)?["\']?(/([a-z]|mnt/[a-z])?/?|[a-z]:[/\\]*|~/?|\$HOME/?)["\']?(\s|$)'
+                  r'|\b(get-childitem|gci|dir|ls)\b(?=[^|;&\n]*\s-r(ecurse)?\b)[^|;&\n]*\s["\']?([a-z]:[/\\]*|~|\$HOME)["\']?(\s|$)', re.I)
 BLIND = 30         # seconds of fixed sleep in one command that count as a blind wait
 YES_AGE = 3600   # a Yes is good for this long
-SHAPE = '[{"id": "<short name>", "what": "<one sentence>", "files": ["<file>"], "after": ["<job it needs first>"], "steps": <number of separate changes>, "items": <how many things it has to cover: maps, models, pages; counted, 1 when it is one thing>, "screen": <true when the user sees or clicks it, else false>, "addon": "<only when it cannot be built without an add-on tool of the app, such as Blender or Ghidra: its name>"}]'
+SHAPE = '[{"id": "<short name>", "what": "<one sentence>", "files": ["<file>"], "uses": ["<job or task whose names, formats or values it needs>"], "gives": "<what others need from this job, exact: names, formats, units, values, and one example: <input> -> <result>; empty when nothing>", "after": ["<job that must be FINISHED first>"], "steps": <number of separate changes>, "items": <how many things it has to cover: maps, models, pages; counted, 1 when it is one thing>, "screen": <true when the user sees or clicks it, else false>, "addon": "<only when it cannot be built without an add-on tool of the app, such as Blender or Ghidra: its name>"}]'
 BEFORE = 'A job already on the list that has to wait for a new one (a build that must hold it): add "before": ["<that job>"] to the new one.'
 LEVEL_JOB = {
     'haiku': 'You SCOUT, and you are QUICK: a list, not a study. Read only, change nothing in the project. Per task: what is already done, which parts are left, which files each part '
              'touches, what truly has to come first. Leave the how to the builders. Cut it into jobs that can be built at the same time, each by one builder: every separate part is a job, also when all of them are in ONE FILE. '
              'The same file is never a reason to wait or to lump parts together: every builder works on its own copy, and the changes are put together after. "after" is '
-             'only for a job that cannot be written or tested without what another makes (one of another task waits until that whole task is in the new program). A name or a format two jobs share: write it into both. A test, a check or a note belongs into the job it is about. '
+             'only for a job that cannot even be WRITTEN before another is finished: it deletes the old way, checks the whole thing, or the user has to look first. All others are written AT THE SAME TIME, against shared info: '
+             '"uses" names the jobs or tasks (of another lane: its task) whose names, formats or values a job needs, and "gives" says exactly what a job makes for others: function and file names, formats, units, value ranges, who calls it, and one example: <input> -> <result>. '
+             'Whatever is made has a job that calls it: say which. A test, a check or a note belongs into the job it is about. '
              'No job that only compiles or runs all the tests: whoever merges does that. The number of builders follows from your list, so cut wherever it can be cut. '
              f'The list: {SHAPE}. {BEFORE} All of it already done: [].',
     'sonnet': 'You BUILD, in one lane: one task, nobody else\'s. The scout\'s list is a claim: check it first. Do the job in your own work copy, which holds only the files you change, with its check. More work found than '
               f'the job says: what your job cannot work without is part of it: do it. Everything else you find is only written down, for the next round. The list: {SHAPE}. '
               'An unknown format or rule of a game: read the game\'s own code for it first. Found out something the others of your lane need too: pin it, two lines at most. '
+              'A new test is a new file of your own job, not a line in a list that every lane has to change, unless RULES.md says otherwise. '
               'Others build on your job: a check you did not run, or that fails, is --not or --open, never plain done. '
               'Then you put it into the lane copy yourself. Others of your lane joined before you: merge the changes, never copy a whole file over theirs. Everything that can be proven in your '
-              'work copy is proven before `join`: whoever needs the same file waits until your `done`. You need a job that is not finished: never wait. Join the part that works, write in your notes what is '
-              'left, and hand it back with --after. A test that takes minutes: add --later "<command>" to `done`, and the merge runs it once.',
-    'opus': 'You CHECK a finished lane, light and quick, and you MERGE checked lanes into the new program. A builder\'s "done" is a claim: see that the task does what the user asked, '
+              'work copy is proven before `join`: whoever needs the same file waits until your `done`. You need something that is not finished: never wait. Write against the shared info your job shows, with a stand-in in your check. Only what cannot be written at all '
+              'without the finished thing goes back with --after: join the part that works, and write in your notes what is left. A test that takes minutes: add --later "<command>" to `done`, and the merge runs it once.',
+    'opus': 'You AGREE the shared info before anybody builds, or you CHECK a finished lane, light and quick, or you MERGE: a few lanes into a group, side by side with others, and at the end the groups into the new program. Your job says which. A builder\'s "done" is a claim: see that the task does what the user asked, '
             'run its tests, fix what is wrong yourself, go on. No study of code that works.'}
 HELPER = """You are {id} in a Big Boss round. {job}
 START: run this, it prints your job:
@@ -198,8 +213,10 @@ RULES
 5. {slow}
    No copies: only the files you change are copied, never a project or game folder, and no backups. What you made for a test is deleted when the test ends, also when it fails.
 6. A long command runs in the background while you do another part of the job. Nothing else to do: run it in the foreground with
-   timeout 600000. No loop that watches its output file. A fixed sleep of 30 s or more is refused.
-NOTES (the file your job names, under 300 words, these lines in this order)
+   timeout 600000. No loop that watches its output file, no sleep: {wait} ends when the log ends with a line EXIT <code>
+   (<tests> > <log> 2>&1; echo "EXIT $?" >> <log>).
+7. Search only in the folders of the round, never a whole drive. Delete only what you made yourself: another helper's folder or output is not yours.
+NOTES (the file your job names, under 300 words, these lines in this order; a builder and a checker add STAND-INS: <what stands in for which job's part, or none>; a merger adds SEAM FAULTS: <how many things did not fit between the parts, 0 when all did>)
 RESULT: <done, not done, why>
 EVIDENCE: <the command or probe and what it printed>
 FILES: <changed files>
@@ -665,7 +682,7 @@ def _report(x, name, t0, fresh, tag):
                   f"covered by {', '.join(dict.fromkeys(items[k]['covered'] for k in of('covered')))}" if of('covered') and all(v == 'covered' or 'of' in items[k] for k, v in fam.items()) else 'done')
         points += [f"{k}{' (not done)' if v == 'not done' else ''}: {_brief(items[k]['open'])}" for w in ('not done', 'owner', 'open') for k, v in fam.items() if v == w]
         rows += f"| {i} | {result} | {len(fam)} | {cell(say['proof'].get(i, ''))} |\n"
-    points += [f"{k}: {_brief(it['open'])}" for k, it in items.items() if 'lanes' in it and it.get('open')]
+    points += [f"{k}: {_brief(it['open'])}" for k, it in items.items() if ('lanes' in it or 'tie' in it) and it.get('open')]
     for i, it in items.items():
         for l in it['log']:
             by.setdefault(l['by'], []).append((i, l['min']))
@@ -675,7 +692,7 @@ def _report(x, name, t0, fresh, tag):
     return (f"## Round {name}: report\n{say['now']}\n\n| Task | Result | Jobs | Proof |\n|---|---|---|---|\n{rows}"
             + part('Open points', points) + part('Covered by another job', [', '.join(cover)] if cover else [])
             + f"\n**Checked by Opus:** {lanes('of', 'from')} task{'s' * (lanes('of', 'from') != 1)}, put into the new program in {lanes('lanes', 'what')} merge{'s' * (lanes('lanes', 'what') != 1)}.\n"
-            + '\n**Copies:** ' + (f"the test copy stays in {x['joined']}, not in the real program yet: {x['unmerged']}" if x.get('unmerged') else 'none left.') + _disk_line(x) + '\n'
+            + _seams(x) + '\n**Copies:** ' + (f"the test copy stays in {x['joined']}, not in the real program yet: {x['unmerged']}" if x.get('unmerged') else 'none left.') + _disk_line(x) + '\n'
             + _final_line(x) + part('Not proven', say['not_proven'])
             + f'\n**Time:** {real}. **Helpers:** {len(by)}.\n{times}'
             + '\n**Time wasters:**' + (''.join(f"\n{n}. **{cell(w['what'])}** ({_min(w['min'])} min of {w['of']})\n   - **Why:** {w['why'].rstrip('.')}.\n   - **Next time:** {w['now'].rstrip('.')}."
@@ -690,7 +707,7 @@ def _report(x, name, t0, fresh, tag):
 
 
 def _tasks(items):
-    return dict.fromkeys(it['from'] for it in items.values() if 'lanes' not in it)
+    return dict.fromkeys(it['from'] for it in items.values() if 'lanes' not in it and 'tie' not in it)
 
 
 def _say_file(x):
@@ -795,7 +812,8 @@ def _brief(t):
 def _final_line(x):
     f = x.get('final')
     return '' if not f else (f"\n**Final audit:** tests {f['tests']}" + (f" ({f['despite']})" if f['despite'] else '')
-                             + f"; used by hand: {f['used']}; " + (f"built: {f['built']}" if f['built'] else f"not built: {f['nobuild']}") + '\n')
+                             + f"; used by hand: {f['used']}; " + (f"built: {f['built']}" if f['built'] else f"not built: {f['nobuild']}") + '\n'
+                             + (f"**Changed in the program after it was put in:** {x['put_in_later'][0]} files ({', '.join(x['put_in_later'][1])}{', ...' if x['put_in_later'][0] > 5 else ''})\n" if x.get('put_in_later', [0])[0] else ''))
 
 
 def _clicks(t):
@@ -828,6 +846,7 @@ def final(a, session):
     none = NO_TESTS.match(log) and NO_TESTS.match(x.get('tests', ''))
     code = '0' if none else _log_end(log)
     why = ('jobs are left' if any(it['stage'] not in OVER for it in x['items'].values()) else
+           'the last merge ran only the tests of its own part: run all of them on the new program, and name the log with --tests' if not log and x.get('landed') else
            f'--tests names the saved output of the tests; {log or "nothing"} is no file' if not none and not os.path.isfile(log) else
            f'{log} does not end with a line EXIT <code>: the tests are still running, or were cut off. Run them as: <tests> > log 2>&1; echo "EXIT $?" >> log' if code is None else
            f'{log} is older than the last merge: run the tests on the finished whole' if not none and os.path.getmtime(log) < ended else
@@ -884,7 +903,7 @@ def _look_first(a):
         BASE = _load(f'protected-{sid}.json') if SCAN is not None and a[1:2] != ['start'] else {}
         for t in x.get('items', {}).get((a[2:3] or [''])[0], {}).get('lanes', ()) if a[0] == 'done' else ():
             for n in _inside_names(_lane_dir(x, t)):
-                _equal(os.path.join(_lane_dir(x, t), n), os.path.join(x['joined'], n))
+                _equal(os.path.join(_lane_dir(x, t), n), os.path.join(_area(x, a[2]), n))
 
 
 def _guard_folders(x, session):
@@ -903,6 +922,12 @@ def _guard_folders(x, session):
         _dump(f'protected-{session}.json', {'t': now, 'files': SCAN})
         x['base_t'] = now
         diff = []
+    if x.get('put_in'):   # all of it is in there, and `compare` saw it: from then on the program is built where it lives. Another protected folder inside it stays guarded
+        root = x['put_in'] + os.sep
+        own = [r + os.sep for r in map(_real, (r for r in x['protected'] if not r.startswith('!'))) if (r + os.sep).startswith(root) and r + os.sep != root]
+        built = [p for p in diff if p.startswith(root) and not any(p.startswith(r) for r in own)]
+        x['put_in_later'] = [len(built), [os.path.basename(p) for p in sorted(built)[:5]]]   # no alarm, but the report says it
+        diff = [p for p in diff if p not in built]
     if not diff:
         stop = x.pop('stop', None)
         x['clean'] = now
@@ -985,8 +1010,8 @@ def _lane_dir(x, lane=''):
 
 
 def _area(x, i):
-    """The folder this job's work goes into: the copy of its lane, or the new program."""
-    return x['joined'] if x['items'][i]['stage'] == 'merge' else _lane_dir(x, x['items'][i]['from'])
+    """The folder this job's work goes into: the copy of its lane or of its group of lanes, or the new program."""
+    return x['joined'] if x['items'][i].get('whole') else _lane_dir(x, x['items'][i]['from'])
 
 
 def _work(x, i=''):
@@ -1035,9 +1060,9 @@ def _copies_left(x, unmerged):
     return ''
 
 
-def _gone(x):
+def _gone(x, root=''):
     """What the round takes out of the program: a copy of only the changed files cannot show it, so it is a list."""
-    return [n.strip() for n in _lines(os.path.join(x['joined'], DELETED)) or [] if n.strip()]
+    return [n.strip() for n in _lines(os.path.join(root or x['joined'], DELETED)) or [] if n.strip()]
 
 
 def compare(real, session):
@@ -1065,7 +1090,10 @@ def compare(real, session):
         now[p] = [os.path.getsize(p), os.stat(p).st_mtime] if os.path.isfile(p) else None
     with _lock(60):
         st = _load('stamp.json')
-        _live(st, session).setdefault('merged', {}).update(now)
+        x = _live(st, session)
+        x.setdefault('merged', {}).update(now)
+        if all(it['stage'] in OVER for it in x['items'].values()) and _real(real) == _real(x['real']):
+            x['put_in'] = _real(real)
         _save_stamp(st)
     print(f"All {len(held)} files are in {real}. Delete {x['joined']} once every place that needs them has them.")
     return 0
@@ -1082,7 +1110,7 @@ def _short(cmd):
     return ' '.join(re.sub(r'(?<![\w.])[\w.~$:-]*[/\\](?:[\w.~$-]+[/\\])*(?=[\w.$-])', '', cmd).split())[:80].replace('|', '/')
 
 
-PARTS = ('before the first helper worked', 'scouting', 'building', 'waiting for a turn at a shared file', 'waiting: every ticked place was taken',
+PARTS = ('before the first helper worked', 'scouting', 'agreeing on the shared info', 'building', 'waiting for a turn at a shared file', 'waiting: every ticked place was taken',
          'waiting: a helper was not launched or woken yet', 'checking the lanes', 'merging into the new program', 'after the last job: final audit and report, by the main session')
 NEXT_MAX = 12   # finds the report names one by one; the others are in the file
 SAME_MAX = 20   # unchanged files a work copy may hold before `join` is refused: a tool may want a few beside it (a guess, not measured)
@@ -1109,7 +1137,7 @@ def _spent(x, t0, now):
         chain.append(e)
         add(part, end - e['t1'])
         add('waiting for a turn at a shared file', e['line'])
-        add({'scout': 'scouting', 'build': 'building', 'audit': 'checking the lanes', 'merge': 'merging into the new program'}[e['stage']],
+        add({'scout': 'scouting', 'tie': 'agreeing on the shared info', 'build': 'building', 'audit': 'checking the lanes', 'merge': 'merging into the new program'}[e['stage']],
             e['t1'] - e['t0'] - e['line'])
         end, mid = e['t0'], (e['ready'] + e['t0']) / 2
         full = sum(l['t0'] <= mid < l['t1'] for l in logs) >= x.get('cap', _at_once())
@@ -1261,9 +1289,9 @@ def _jobs(rows, have, task, stage='scout'):
             continue
         if not str(r.get('what') or '').strip():
             bad.append(f'{i}: "what" is empty: what gets built, in one sentence')
-        lists = {k: r.get(k) or [] for k in ('files', 'after', 'before')}
+        lists = {k: r.get(k) or [] for k in ('files', 'uses', 'after', 'before')}
         if any(not isinstance(v, list) or not all(isinstance(s, str) for s in v) for v in lists.values()):
-            bad.append(f'{i}: "files", "after" and "before" are lists of names')
+            bad.append(f'{i}: "files", "uses", "after" and "before" are lists of names')
             continue
         steps = r.get('steps', 1)
         if type(steps) is not int or steps < 1:
@@ -1273,13 +1301,14 @@ def _jobs(rows, have, task, stage='scout'):
             bad.append(f'{i}: "items" is how many things it has to cover (counted, 1 when it is one thing), "screen" is true when the user sees or clicks it, else false')
             continue
         out[i] = {'items': r.get('items') or 1, 'screen': bool(r.get('screen')), 'unlike': ' '.join(str(r.get('unlike') or '').split()), 'what': ' '.join(str(r.get('what')).split()), 'words': str(r.get('words') or (have[task]['words'] if task else '')),
-                  'files': lists['files'], 'after': list(dict.fromkeys(lists['after'] + (have[task]['after'] if task else []))),
+                  'files': lists['files'], 'uses': list(dict.fromkeys(lists['uses'] + (have[task].get('uses', []) if task else []))), 'gives': ' '.join(str(r.get('gives') or '').split())[:GIVES_MAX],
+                  'after': list(dict.fromkeys(lists['after'] + (have[task]['after'] if task else []))),
                   'before': lists['before'], 'addon': str(r.get('addon') or '').strip(), 'steps': steps, 'sized': 'steps' in r, 'from': task or i, 'stage': stage, 'log': [], 'since': time.time(), 'born': time.time()}
     known = {**have, **out}
     for i, it in out.items():
-        lost = [a for a in it['after'] + it['before'] if a not in known]
+        lost = [a for a in it['uses'] + it['after'] + it['before'] if a not in known]
         if lost:
-            bad.append(f"{i} waits for {', '.join(lost)}, which is not a job of the round")
+            bad.append(f"{i} uses or waits for {', '.join(lost)}, which is not a job of the round")
         for b in it['before']:
             if b in out:
                 out[b]['after'].append(i)
@@ -1299,6 +1328,94 @@ def _waits(items, i):
     return [a for a in items[i]['after'] if not (_over(items, a) if lane(a) == items[i]['from'] else _landed(items, lane(a)))]
 
 
+def _bases(items, t):
+    """The tasks inside a lane copy: the task itself, or all of a merged group."""
+    return [b for s in items[t]['lanes'] for b in _bases(items, s)] if 'lanes' in items.get(t, {}) else [t]
+
+
+def _checks(items, k):
+    """The checks of the tasks inside a merge."""
+    return [c for o in items[k]['of'] for c in _checks(items, o)] if 'lanes' in items[k] else [k]
+
+
+def _abroad(items, i, names):
+    """Those of these jobs or tasks that belong to another lane."""
+    return [a for a in names if (items[a]['from'] if a in items else a) != items[i]['from']]
+
+
+def _crosses(items, i):
+    """This job shares something with another lane, or a scout made it wait for one (a wait of the plan itself is the user's)."""
+    it, plan = items[i], items.get(items[i]['from'], {}).get('after', ())
+    return bool(_abroad(items, i, [*it.get('uses', ()), *(a for a in it['after'] if a not in plan)]))
+
+
+def _untied(items, i):
+    """A job that shares something waits these few minutes: until every task is scouted and one Opus has read the shared info of all lanes."""
+    t = next((o for o in items.values() if 'tie' in o), None)
+    return (items[i]['stage'] == 'build' and (t['stage'] not in OVER if t else any(o['stage'] == 'scout' for o in items.values()))
+            and bool(items[i].get('gives') or _crosses(items, i) or any({i, items[i]['from']} & {*o.get('uses', ())} for o in items.values())))
+
+
+def _uses(items, i):
+    """The jobs whose shared info this one builds against."""
+    return [k for k in dict.fromkeys(k for u in (*items[i].get('uses', ()), *items[i]['after']) for k in _family(items, u)) if k != i and items[k].get('gives')]
+
+
+def _stale(items, lanes):
+    """Shared info that changed after a job of these lanes was built against it."""
+    return [f"{k} now gives: {items[k]['gives']} ({i} was built before that)" for i, it in items.items() if it['from'] in lanes and it['stage'] == 'done' and it.get('read')
+            for k in (*_uses(items, i), i) if items[k].get('told', 0) > it['read']]
+
+
+def _loose(items):
+    """Loose ends of the shared info: needed by a job and given by none, given and used by none, no example that both sides can test."""
+    live = {i: it for i, it in items.items() if it['stage'] not in ('split', 'cancelled') and not {'of', 'tie'} & {*it}}
+    need, used, out = {}, set(), []
+    for i, it in live.items():
+        for u in (*it.get('uses', ()), *it['after']):
+            fam = [k for k in _family(live, u) if k != i]
+            used.update(fam)
+            if u in it.get('uses', ()) and not any(live[k].get('gives') or live[k].get('empty') for k in fam):   # empty = it was there before the round
+                need.setdefault(u, []).append(i)
+    out += [f"NEEDED, NOT MADE: {u} does not say what it gives, and {', '.join(ks)} build{'s' * (len(ks) == 1)} on it" for u, ks in need.items()]
+    out += [f"MADE, NOT USED: {k} gives \"{it['gives'][:110]}\", and no job uses it" for k, it in live.items() if it.get('gives') and k not in used]
+    return out + [f'NO EXAMPLE: {k} is used by another lane, and its info has no "example: <input> -> <result>"' for k, it in live.items()
+                  if it.get('gives') and not re.search(r'\bexample\b', it['gives'], re.I) and any(k in _uses(items, i) for i in live if live[i]['from'] != it['from'])]
+
+
+def _outside(x, mine):
+    """What these lanes together still need from others, and what others need from them: a group has the same list as a lane."""
+    items = x['items']
+    pairs = [(i, k) for i in items for k in _uses(items, i) if (items[i]['from'] in mine) != (items[k]['from'] in mine)]
+    row = lambda head, ps: f"{head}: " + '; '.join(f"{k} ({items[k]['from']}): {items[k]['gives']} [used by {', '.join(i for i, q in ps if q == k)}]" for k in dict.fromkeys(k for _, k in ps)) + '\n' if ps else ''
+    return (row('NEEDED FROM OUTSIDE, not here yet, so its stand-in stays', [(i, k) for i, k in pairs if items[i]['from'] in mine and items[k]['from'] not in x.get('landed', {})])
+            + row('OTHERS NEED FROM HERE, exactly this', [(i, k) for i, k in pairs if items[k]['from'] in mine]))
+
+
+def _seams(x):
+    """How well the parts fitted together, in one line of the report."""
+    items = x['items']
+    lanes, merges, by, loose = _tasks(items), [it for it in items.values() if 'lanes' in it and it['stage'] == 'done'], {}, _loose(items)
+    for it in items.values():
+        for f in it.get('files', ()) if it['from'] in lanes else ():
+            f = re.split(r'[:\s]', re.sub(r'^[a-z]:', '', f.lower().replace(chr(92), '/')))[0]
+            by.setdefault('/'.join(f.split('/')[-2:]), set()).add(it['from'])
+    wide = sorted((f for f in by if len(by[f]) > 3), key=lambda f: -len(by[f]))
+    near = sorted(len({o for s in by.values() if t in s for o in s} - {t}) for t in lanes)
+    first, later = (sum(it.get('seams', 0) for it in merges if (it.get('level') == 1) == q) for q in (True, False))
+    return (f"\n**Seams:** {sum(it.get('backs', 0) for it in merges)} of {len(lanes)} lanes sent back; {first + later} things did not fit together, {first} of them found in the first merges; "
+            f"loose ends: {len(loose) or 'none'}{' (' + '; '.join(map(_brief, loose[:3])) + ')' if loose else ''}; files of more than three lanes: {len(wide) or 'none'}"
+            + (f" (most: {wide[0]}, {len(by[wide[0]])} lanes)" if wide else '') + f"; a typical lane shares files with {near[len(near) // 2] if near else 0} others.\n")
+
+
+def _shared_file(x):
+    """The shared info of the whole round in one file, for whoever puts the parts together."""
+    p = os.path.join(x['board'], 'SHARED.md').replace(chr(92), '/')
+    with open(p, 'w', encoding='utf8') as f:
+        f.write('\n'.join(f"{k} ({it['from']}): {it['gives']}" for k, it in x['items'].items() if it.get('gives')) or 'nothing')
+    return p
+
+
 def _landed(items, lane):
     """All of this task is in the new program, or there is nothing of it to wait for."""
     fam = [it for it in items.values() if it['from'] == lane]
@@ -1316,8 +1433,8 @@ def _needs(items, i):
 
 
 def _wanted(items, i):
-    """Another job waits for this one."""
-    return any(it['stage'] in DOES and (i in it['after'] or items[i]['from'] in it['after']) for it in items.values())
+    """Another job waits for this one, or builds against it."""
+    return any(it['stage'] in DOES and {i, items[i]['from']} & {*it['after'], *it.get('uses', ())} for it in items.values())
 
 
 def _family(items, a):
@@ -1369,9 +1486,20 @@ def _chain(items):
     return out
 
 
+def _neighbours(x, pool, n):
+    """The n of these that share the most files: two that do not fit are found where it is clear whose they are."""
+    if len(pool) <= n:
+        return pool
+    held = {k: set(_inside_names(_lane_dir(x, x['items'][k]['from']))) for k in pool}
+    pick = list(max(((a, b) for j, a in enumerate(pool) for b in pool[j + 1:]), key=lambda p: len(held[p[0]] & held[p[1]])))
+    while len(pick) < n:
+        pick.append(max((k for k in pool if k not in pick), key=lambda k: sum(len(held[k] & held[o]) for o in pick)))
+    return pick
+
+
 def _board(x):
-    """What the finished jobs lead to: a lane with nothing left to build gets its check, and checked lanes a merge. One merge at a time;
-    lanes that are checked meanwhile go into the next one together."""
+    """What the finished jobs lead to. All tasks scouted: one Opus reads what the lanes share. A lane with nothing left to build: its check.
+    Checked lanes are put together in groups, side by side, and groups into bigger ones; the last few go into the new program."""
     items = x['items']
     if x.get('small'):
         return
@@ -1380,22 +1508,46 @@ def _board(x):
         k = next(n for n in (k, *(f'{k}-{c}' for c in range(2, 999))) if n not in items)
         items[k] = {'words': '', 'files': [], 'after': [], 'steps': 1, 'log': [], 'since': time.time(), 'born': time.time(), 'from': k, **kw}
         return k
+
+    def merge(ks, whole, last=False):
+        names = [items[k]['from'] for k in ks]
+        m = new(f"merge-{sum('lanes' in it for it in items.values()) + 1}", stage='merge', whole=whole, last=last, level=1 + max(items[k].get('level', 0) for k in ks), of=list(ks), lanes=names,
+                what=f"Put {', '.join(names)} " + ('into the new program, build it, run every test.' if last else 'into the new program, where others wait for it, and test what they touch.' if whole else 'together, and test what they touch.'))
+        for k in ks:
+            items[k]['merge'] = m
+    if not any(it['stage'] == 'scout' or 'tie' in it for it in items.values()) and (_loose(items) or any(it['stage'] == 'build' and _crosses(items, k) for k, it in items.items())):
+        new('shared-info', stage='tie', tie=True, what='Read what the lanes share, and make it fit, before anybody builds on it.')
     for t in list(_tasks(items)):
         fam = _family(items, t)
         jobs = [k for k in fam if items[k]['stage'] == 'done']
         if jobs and all(items[k]['stage'] in OVER and 'of' not in items[k] for k in fam):
             new(f'{t}-check', stage='audit', what=f"Check of {t}: {items[t]['what'] if t in items else ''}", of=jobs, screen=any(items[j].get('screen') for j in jobs),
                 words=items[t]['words'] if t in items else '', **{'from': t})
-    ripe = [k for k, it in items.items() if 'of' in it and 'lanes' not in it and it['stage'] == 'done' and not it.get('landed') and not it.get('merge')]
-    m = next((k for k, it in items.items() if it['stage'] == 'merge'), None)
-    if ripe and not m:
-        m = new(f"merge-{sum('lanes' in it for it in items.values()) + 1}", stage='merge', what='', of=[], lanes=[])
-    if ripe and not items[m].get('holder'):
-        for k in ripe:
-            items[k]['merge'] = m
-            items[m]['of'].append(k)
-            items[m]['lanes'].append(items[k]['from'])
-        items[m]['what'] = f"Put {', '.join(items[m]['lanes'])} into the new program, build it, test it."
+    ripe = [k for k, it in items.items() if 'of' in it and it['stage'] == 'done' and not (it.get('landed') or it.get('merge') or it.get('whole'))]
+    # a lane that waits for another one to be in the new program cannot be waited for: that would be a circle
+    late = [(ks, {items[a]['from'] if a in items else a for k in ks for a in _abroad(items, k, _waits(items, k))})
+            for ks in ([k for k in _family(items, t) if items[k]['stage'] not in OVER] for t in _tasks(items)) if ks]
+    if any(not on for _, on in late) and not any(it['stage'] == 'merge' and it['whole'] for it in items.values()):   # others still build: what somebody waits for goes in now
+        soon = [k for k in ripe if any(on & set(_bases(items, items[k]['from'])) for _, on in late)]
+        if soon:
+            merge(soon, True)
+            ripe = [k for k in ripe if k not in soon]
+    coming = any(it['stage'] == 'merge' for it in items.values()) or any(not on for _, on in late)
+    n, level = len(ripe), lambda k: items[k].get('level', 0)
+    while ripe:
+        if coming:   # the same size together, so that the tree stays flat
+            pool = next((p for p in ([k for k in ripe if level(k) == v] for v in sorted(set(map(level, ripe)))) if len(p) > 1), [])
+            pick = _neighbours(x, pool, GROUP)
+        elif n > GROUP:
+            pick = _neighbours(x, sorted(ripe, key=level), min(GROUP, n - GROUP + 1))
+        else:
+            if n == len(ripe):   # no group is on its way: these are all there is
+                merge(ripe, True, not late)
+            break
+        if not pick:
+            break
+        merge(pick, False)
+        ripe, n = [k for k in ripe if k not in pick], n - len(pick) + 1
     if all(it['stage'] in OVER for it in items.values()):
         _unproven(x)   # for the main session
 
@@ -1405,7 +1557,7 @@ def _ready(x, m):
     items = x['items']
     _board(x)
     got = [i for i, it in items.items() if DOES.get(it['stage']) == m and not it.get('holder')
-           and (it['stage'] == 'scout' or not _waits(items, i))]
+           and (it['stage'] == 'scout' or not (_waits(items, i) or _untied(items, i)))]
     used = {(it['from'], f) for i, it in items.items() if it.get('holder') or i in _kept(x) for f in it['files']}
     chain = _chain(items) if len(got) > 1 else {}
     return sorted(got, key=lambda i: (items[i]['stage'] != 'merge', bool(used & {(items[i]['from'], f) for f in items[i]['files']}), -chain.get(i, 0)))
@@ -1423,12 +1575,18 @@ def _lane(x, i):
     """Who may take this job: helpers stay in their lane. '+' = one that needs the add-on tools."""
     it = x['items'][i]
     full = it.get('addon') or it['stage'] == 'audit' and (it.get('screen') or any(x['items'][k].get('addon') for k in it['of']))   # a mouse is an add-on tool too
-    return '' if it['stage'] == 'scout' else 'merge' if it['stage'] == 'merge' else it['from'] + '+' * bool(full)
+    return '' if it['stage'] == 'scout' else 'merge' if it['stage'] in ('merge', 'tie') else it['from'] + '+' * bool(full)
 
 
 def _kept(x, pid=''):
     """The jobs held for helpers who were named for them and have not come yet."""
     return {h['for'] for i, h in x.get('men', {}).items() if h.get('for') and i != pid and h['state'] in ON}
+
+
+def _knows(x, pid, i):
+    """How many of the parts of this merge that helper checked or put together itself; the one who agreed the shared info joins it all."""
+    items = x['items']
+    return sum(l['by'] == pid for k in (*items[i].get('of', ()), *(k for k, o in items.items() if 'tie' in o and items[i].get('whole'))) for l in items[k]['log'])
 
 
 def _crew(x):
@@ -1449,12 +1607,14 @@ def _crew(x):
             n = max(0, min(room, -(-jobs.count(lane) // SHARE[m]) - on))
             room -= n
             pick = lambda: next((j for j in _ready(x, m) if j not in _kept(x) and _lane(x, j) == lane), None)   # asked anew each time: two are not named for the same file while there is another job
-            rest = [i for i in _men(x, m, 'resting') if x['men'][i].get('lane') == lane][:n]
-            for i in rest:
-                x['men'][i].update({'state': 'woken', 'told': False, 't': time.time(), 'late': False, 'for': pick()})
-            for _ in range(n - len(rest)):
+            for _ in range(n):
+                j = pick()
+                rest = [i for i in _men(x, m, 'resting') if x['men'][i].get('lane') == lane or lane == 'merge']   # whoever checked a lane puts it together with the others
+                if rest:
+                    x['men'][max(rest, key=lambda i: _knows(x, i, j) if j else 0)].update({'state': 'woken', 'told': False, 't': time.time(), 'late': False, 'for': j})
+                    continue
                 i = f"{NAMES[m]}-{max([int(k.split('-')[1]) for k, h in x['men'].items() if h['model'] == m], default=0) + 1}"
-                x['men'][i] = {'model': m, 'lane': lane, 'state': 'open', 'told': False, 't': time.time(), 'for': pick()}
+                x['men'][i] = {'model': m, 'lane': lane, 'state': 'open', 'told': False, 't': time.time(), 'for': j}
 
 
 def _type(x, h):
@@ -1519,22 +1679,39 @@ def _quiet(x):
 def _state(x):
     """One line: what is where."""
     n = lambda s: sum(it['stage'] == s for it in x['items'].values())
-    return (f"JOBS: {n('scout')} to scout, {n('build')} to build, {n('audit')} to check, {n('merge')} to merge, {n('done')} done. "
+    return (f"JOBS: {n('scout')} to scout, {n('tie')} to agree on, {n('build')} to build, {n('audit')} to check, {n('merge')} to merge, {n('done')} done. "
             f"HELPERS: {_at_work(x)} at work.{_left(x)}")
 
 
 def _left(x):
-    """The time left at the pace measured in finished jobs ('' = not measured yet). Never anyone's guess."""
-    pace, stages = _pace(), [it['stage'] for it in x['items'].values()]
-    if 'scout' in stages or not pace['sonnet'] or {'audit', 'merge'} & set(stages) and not pace['opus']:
+    """The time left at the pace measured in finished jobs ('' = not measured yet): the longest chain of jobs that wait for each other, or
+    all of them shared among the places, then the checks, then the merges. Never anyone's guess."""
+    pace, items = _pace(), x['items']
+    todo = {i: it for i, it in items.items() if it['stage'] in DOES}
+    if not todo or any(it['stage'] == 'scout' for it in todo.values()) or not pace['sonnet'] or any(it['stage'] != 'build' for it in todo.values()) and not pace['opus']:
         return ''
-    free, end = [0.0] * x['cap'], 0.0
-    for it in sorted((it for it in x['items'].values() if it['stage'] in DOES), key=lambda it: it['stage'] != 'audit'):
-        had, k = x['men'].get(it.get('holder')), free.index(min(free))
-        gone = (time.time() - had['t']) / 60 if had else 0   # a job in hand is partly done
-        free[k] += max(1, pace[DOES[it['stage']]] - gone)
-        end = max(end, free[k])
-    return f' ABOUT {end:.0f} MIN LEFT at the measured pace (jobs that wait for others take longer{"; checking and merging come on top" if "build" in stages else "; merging comes on top" if "audit" in stages else ""}).' if end else ''
+    opus, memo = pace['opus'] or 0, {}
+
+    def own(i):   # a job in hand is partly done
+        had = x['men'].get(todo[i].get('holder'))
+        return max(1, pace[DOES[todo[i]['stage']]] - ((time.time() - had['t']) / 60 if had else 0))
+    lanes = [t for t in _tasks(items) if any(k in todo for k in _family(items, t))]
+    groups = [i for i, it in todo.items() if it['stage'] == 'merge']
+    parts = len(lanes) + len(groups) + sum('of' in it and it['stage'] == 'done' and not (it.get('landed') or it.get('merge') or it.get('whole')) for it in items.values())
+    steps = next(n for n in range(1, 99) if GROUP ** n >= parts) if lanes or not all(todo[i].get('whole') for i in groups) else 0
+    merges = steps * opus + max(map(own, groups), default=0)
+
+    def end(i):
+        if i not in memo:
+            memo[i] = own(i) + max([end(k) + (opus + merges if items[k]['from'] != items[i]['from'] else 0) for k in _needs(items, i) if k in todo], default=0)
+        return memo[i]
+    free = [0.0] * x['cap']
+    for i in todo:
+        if todo[i]['stage'] in ('build', 'tie'):
+            free[free.index(min(free))] += own(i)
+    first = max([own(i) for i, it in todo.items() if it['stage'] == 'tie'], default=0) + max([end(i) for i, it in todo.items() if it['stage'] == 'build'], default=0)
+    check = opus if any(it['stage'] == 'build' for it in todo.values()) else max([own(i) for i, it in todo.items() if it['stage'] == 'audit'], default=0)
+    return f' ABOUT {max(first, max(free)) + check + merges:.0f} MIN LEFT at the measured pace' + ('.' if opus else ' (checking and merging come on top).')
 
 
 def _pace():
@@ -1565,24 +1742,40 @@ def _job(x, i, pid):
     seen = [p for k in dict.fromkeys((it['from'], i)) for p in (_notes(x, k, q) for q in ('scout', 'build', 'audit', 'merge')) if os.path.isfile(p)]
     # what it rests on, as its builder left it: the job was written down before that
     seen += [p for a in it['after'] for k in _family(items, a) for p in (_notes(x, k, 'build'),) if os.path.isfile(p) and p not in seen][:6]
-    seen += [p for k in it.get('of', ()) for p in (_notes(x, k, 'audit' if 'lanes' in it else 'build'),) if os.path.isfile(p) and p not in seen]
+    seen += [p for k in it.get('of', ()) for p in (_notes(x, k, 'merge' if 'lanes' in items[k] else 'audit' if 'lanes' in it else 'build'),) if os.path.isfile(p) and p not in seen]
     met = [k for k, o in items.items() if k != i and o['stage'] == 'done' and o['log'] and o['log'][-1]['t1'] > it.get('born', 0) and _near(o['files'], it['files'])][-8:]
     area = _area(x, i)
     if s == 'merge':
-        later = list(dict.fromkeys(l['cmd'] for l in x.get('later', []) if not l.get('ran')))
-        how = (f"The new program is {x['joined']}: only the changed files, the rest is read from {x['real']}. The lanes: {', '.join(f'{t} in {_lane_dir(x, t)}' for t in it['lanes'])}. "
-               f"FIRST run `{_call(x, 'bring', pid, i)}` with timeout 600000: it puts in every file nobody else changed, and names the ones to merge BY HAND: both sides stay. Then build the program and run its tests, all output into a log: "
+        whole, last, later = it.get('whole'), it.get('last'), list(dict.fromkeys(l['cmd'] for l in x.get('later', []) if not l.get('ran')))
+        how = ((f"The new program is {area}" if whole else f"You put a few lanes together, in {area}; others do the same with other lanes now. It holds") + f"{':' if whole else ''} only the changed files, the rest is read from "
+               + ('' if whole else f"{x['joined']}, then ") + f"{x['real']}. The parts: {', '.join(f'{t} in {_lane_dir(x, t)}' for t in it['lanes'])}. "
+               f"FIRST run `{_call(x, 'bring', pid, i)}` with timeout 600000: it puts in every file nobody else changed, and names the ones to merge BY HAND: both sides stay. "
+               'These parts were built at the same time and meet here for the first time: take out each stand-in whose real part is here now (STAND-INS in the notes), and see that whatever one part makes is called by the other. '
+               + ('Then build the WHOLE program with its real build command, settings and search folders, and run ALL its tests' if last else
+                  'Then run the tests of the files these parts touch, and of the places where they meet. Not all tests: the last merge does that. So run these') + ', all output into a log: '
                '<tests> > <log> 2>&1; echo "EXIT $?" >> <log>. '
-               + (f"Run these once too: {' ; '.join(later)}. " if later else '')
-               + 'It fails: fix it here. One lane is broken beyond a small fix: take its files out again and add --back <lane> --not "<why>"; the others go in. '
-               '`done` needs --tests <log> (a program without tests: --tests "none: <why>"; tests that may fail: --despite "<which, and why>"). '
-               'Lanes that get ready meanwhile are your next job.')
+               + (f"Run these once too: {' ; '.join(later)}. " if later and last else '')
+               + 'It fails: fix it here. ' + (f"One lane ({', '.join(items[k]['from'] for k in it['of'] if 'lanes' not in items[k])}) is broken beyond a small fix: take its files out again and add --back <lane> --not \"<why>\"; the others go in. "
+                                             if any('lanes' not in items[k] for k in it['of']) else '')
+               + '`done` needs --tests <log> (a program without tests: --tests "none: <why>"; tests that may fail: --despite "<which, and why>").'
+               + (f" All shared info: {x['board']}/SHARED.md." if os.path.isfile(os.path.join(x['board'], 'SHARED.md')) else ''))
+    elif s == 'tie':
+        rows = [f"{k} ({o['from']}): {o['what'][:110]}" + ''.join(f' | {w}: {t}' for w, t in (('gives', o.get('gives')), ('uses', ', '.join(o.get('uses', ()))), ('AFTER', ', '.join(o['after']))) if t)
+                for k, o in items.items() if o['stage'] == 'build' and _untied(items, k)]
+        how = ('Right after your `done` everybody writes at the same time, against this info and not against finished code. A wrong format here is built on by all. About 5 minutes, from the list below; look into the code only where two do not agree.\n'
+               f'1. Whoever makes a thing and whoever uses it mean the same: name, format, unit, range, who calls it, and one example: <input> -> <result>, which both sides test. Missing or different: `{_call(x, "share", pid, i, "<job that makes it>", chr(34) + "<the info, exact>" + chr(34))}`. It replaces what the job gives.\n'
+               '2. Everything that is made is also called by a job of the list. Nobody does: name the job that should: `' + _call(x, 'share', pid, i, '<that job>', '--uses <job>,<job>') + '` (all it uses, or none). It is no shared info at all: `share` it with the text "none".\n'
+               f'3. AFTER means it cannot even be WRITTEN before the other is finished and merged: it deletes the old way, checks the whole, or the user has to look first. Everything else starts now: `{_call(x, "share", pid, i, "<job>", "--free")}`.\n'
+               + ("LOOSE ENDS, found by the gate; `done` is refused while one is left:\n" + '\n'.join(_loose(items)) + '\n' if _loose(items) else '')
+               + 'THE LIST:\n' + '\n'.join(rows))
     elif s == 'scout':
         how = f"Before `done`, write the list of jobs to {_notes(x, i, 'jobs', 'json')}"
     elif s == 'build':
         how = (f"Your work copy is {_work(x, i)}. Copy into it ONLY the files you change, under the paths they have in the program: each from {area} (what your lane joined so far) when it is "
                f"there, else from {x['joined']} (the finished lanes), else from {x['real']}. Everything else is read where it is, in that order: {x['board']}/RULES.md says how. Never write through a link. Test output, logs and older versions go into the work copy too, "
                f"nowhere else: `done` deletes it. All proven: run `{_call(x, 'join', pid, i, 'FILES')}` with timeout 600000. "
+      "Something another job makes is not there yet: write against the shared info, and let your check use a small stand-in for it, never the program itself. Name it in your notes: STAND-INS. "
+               f"What you make turns out different from the shared info: change that first, `{_call(x, 'share', pid, i, i, chr(34) + '<the info, exact>' + chr(34))}`; whoever uses it is told. "
                f"FILES = every file or folder of {area} this job changes, the ones a tool rebuilds too. YOURS: put ALL changes in first (a file that is not there yet goes in whole, with your change), then run the check there. "
                f"A file the program loses: its path on a line of {area}/{DELETED}, and name that file too. "
                'Others join other files at the same time: a check that fails in a file that is not yours is run once more after a minute. '
@@ -1591,7 +1784,8 @@ def _job(x, i, pid):
                f"More work found: write it into {_notes(x, i, 'jobs', 'json')}, under exactly this name; it waits for the next round.")
     else:
         how = (f"All of this lane is in {area}: only the changed files; the rest is read from {x['joined']} (the finished lanes), then from {x['real']}. Nobody else works in it now: change it there, no `join`. "
-               f"Check that it does what the user asked, by the notes of {', '.join(it['of'])}, and run its tests. About {CHECK_MAX} minutes. "
+               + "The jobs were written at the same time: put them together first. A stand-in whose real part is in this lane goes out (STAND-INS in the notes); one for another lane stays, and goes into YOUR notes as STAND-INS. "
+               f"Then check that it does what the user asked, by the notes of {', '.join(it['of'])}, and run its tests. About {CHECK_MAX} minutes. "
                + (f"NOT JOINED: {', '.join(k for k in it['of'] if 'NOT JOINED' in items[k].get('open', ''))}: finish them (what they had is in {_work(x)}/<job>; delete that when it is in). " if any('NOT JOINED' in items[k].get('open', '') for k in it['of']) else '')
                + 'No new jobs: nobody builds in this lane after you. A builder\'s open point you settled: --closes. What you cannot fix: --not "<what is missing>" or --open "<what is left to look at>".'
                + (' ON SCREEN: use it the way the user does, with real mouse clicks and keys, from the page or window they start on. A script that calls its functions '
@@ -1600,14 +1794,22 @@ def _job(x, i, pid):
     n = it.get('items', 1)
     if n > 1 and s == 'build':
         how += f" It covers {n:,} things" + ': add --count <how many are done and checked> to `done`.'
-    opens = [(k, o['open']) for k, o in x['items'].items() if o.get('open') and (k in it.get('of', ()) or k == i or o['from'] == it['from'] or k in it['after'])]
+    mine = [b for t in it.get('lanes', [it['from']]) for b in _bases(items, t)]
+    opens = [(k, _brief(o['open']) if 'lanes' in it else o['open']) for k, o in x['items'].items() if o.get('open') and (k in it.get('of', ()) or k == i or o['from'] in mine or k in it['after'])]
+    stale = _stale(items, mine) if s in ('audit', 'merge') else []
     return (f"JOB {i}" + (f" (task {it['from']})" if it['from'] != i else '') + f"\nWHAT: {it['what']}\n"
             + (f"THE USER'S WORDS: {it['words']}\n" if it['words'] else '')
             + (f"NEEDS THE ADD-ON TOOL: {it['addon']}\n" if it.get('addon') else '')
             + (f"FILES: {', '.join(it['files'])}\n" if it['files'] else '') + (f"READ FIRST: {', '.join(seen)}\n" if seen else '')
             + (f"STILL OPEN: {'; '.join(f'{k}: {t}' for k, t in opens)}. Settled now: add --closes <job>,<job> to `done`; this job's own point still open: --not.\n" if opens else '')
             + (f"FROM THE DISPATCHER: {it['note']}\n" if it.get('note') else '')
-            + ''.join(f"PINNED by {p['by']}: {p['text']}\n" for p in x.get('pins', []) if p['lane'] in (it['from'], *it.get('lanes', ())))
+            + (f"SHARED INFO OF YOUR JOB, others build on it now, so make exactly this: {it['gives']}\n" if it.get('gives') else '')
+            + (''.join(f"SHARED INFO YOU USE, made by {k}: {items[k]['gives']}\n" for k in _uses(items, i)) if s == 'build' else '')
+            + ('THE EXAMPLE in the shared info is a test on both sides: who makes it gets exactly that result, who uses it takes exactly that value.\n' if s == 'build' and (it.get('gives') or _uses(items, i)) else '')
+            + (_outside(x, mine) if s in ('audit', 'merge') and not it.get('last') else '')
+            + (''.join(f'LOOSE END, connect it or say it with --open: {l}\n' for l in _loose(items)) if it.get('last') else '')
+            + (f"SHARED INFO THAT CHANGED TOO LATE, see that it still fits: {'; '.join(stale)}\n" if stale else '')
+            + ''.join(f"PINNED by {p['by']}: {p['text']}\n" for p in x.get('pins', []) if p['lane'] in mine)
             + (f"NOT THE SAME AS THE OTHER JOBS ON THESE FILES: {it['unlike']}\n" if it.get('unlike') else '')
             + (f"JOINED ON THE SAME FILES SINCE THIS JOB WAS LISTED: {'; '.join(f"{k}: {items[k]['what'][:90]}" for k in met)}. Is it done already? Look there first.\n" if met else '')
             + f"HOW: {how}\nNOTES: {_notes(x, i, s)}\nWHEN DONE: {_call(x, 'done', pid, i)}")
@@ -1640,15 +1842,18 @@ def _hold(x, pid, last=''):
         if i != pid and o['model'] == h['model'] and not o['told'] and o.get('for') and not o.get('stop'):
             o['for'] = None
     mine, kept = h.get('for'), _kept(x, pid)
-    got = sorted((j for j in _ready(x, h['model']) if j not in kept and (h.get('lane') in (None, _lane(x, j)) or x['items'][j]['stage'] == 'merge')),
-                 key=lambda j: (j != mine, x['items'][j]['stage'] == 'scout' or last not in x['items'][j]['after']))
+    got = sorted((j for j in _ready(x, h['model']) if j not in kept and (h.get('lane') in (None, _lane(x, j)) or _lane(x, j) == 'merge')),
+                 key=lambda j: (j != mine, x['items'][j]['stage'] == 'scout' or last not in x['items'][j]['after'], -_knows(x, pid, j)))
     h.update({'for': None, 'stop': False})
     if not got:
         h.update(state='resting', item=None)
         _crew(x)
         return f'REST: nothing in your lane is free now. End your turn with the one line RESTING: {pid}. A message wakes you when there is work.'
     it = x['items'][got[0]]
-    free = [] if it['stage'] == 'scout' else [l['t1'] for k in _needs(x['items'], got[0]) for l in x['items'][k]['log']]
+    items, off = x['items'], {x['items'][a]['from'] if a in x['items'] else a for a in it['after']} - {it['from']}
+    free = [] if it['stage'] == 'scout' else [l['t1'] for k in (*_needs(items, got[0]), *(k for k, o in items.items() if o.get('whole') and off & set(_bases(items, k)) or 'tie' in o and it['stage'] == 'build' and (it.get('gives') or _crosses(items, got[0]))))
+                                              for l in items[k]['log']]
+    it['read'] = time.time()
     h.update(state='working', item=got[0], t=time.time(), late=False, ready=max([it['since'], *free]), asked=None, line=0)
     it['holder'], h['lane'] = pid, _lane(x, got[0])
     it.setdefault('begun', time.time())
@@ -1708,6 +1913,13 @@ def helper_cmd(what, a, session):
         if bad:
             print(f'JOIN REFUSED: {bad}')
             return 1
+        it = x['items'][i]
+        fresh = [k for k in (*_uses(x['items'], i), i) if x['items'][k].get('told', 0) > it.get('read', 0)] if i not in turns else []
+        if fresh:
+            it['read'] = now
+            _save_stamp(st)
+            print('JOIN REFUSED this once: shared info of your job changed while you worked. See that your work fits it, then `join` again:\n' + '\n'.join(f"{k} now gives: {x['items'][k]['gives']}" for k in fresh))
+            return 1
         if i not in turns:
             save = not h.get('asked') or now - h.get('seen', 0) > SEEN / 3
             h.update(asked=h.get('asked') or now, wants=files, seen=now)
@@ -1758,6 +1970,30 @@ def helper_cmd(what, a, session):
             return 1
         x.setdefault('pins', []).append({'lane': x['items'][i]['from'], 'by': i, 'text': text})
         print('Pinned: every later job of this lane shows it.')
+    elif what == 'share':
+        k, text, free, items = (a[2:3] or [''])[0], ' '.join((a[3:4] or [''])[0].split()), '--free' in a, x['items']
+        uses = _opt(a, '--uses').replace(',', ' ').split() if '--uses' in a else None
+        o, boss = items.get(k, {}), items[i]['stage'] != 'build'
+        bad = (f'{k or "nothing"} is no job of the round' if not o else 'a builder changes only what its own job gives' if k != i and not boss else
+               '' if free and boss and o['stage'] == 'build' and not o.get('holder') else '--free is for the one who agrees the shared info, about a job nobody has begun' if free else
+               '' if uses and boss and (uses == ['none'] or all(u in items and u != k for u in uses)) else '--uses is for whoever agrees or merges, and names jobs or tasks of the round, or none' if uses is not None else
+               f'share <helper> <its job> <job that makes it> "<names, formats, units, values: exact, at most {GIVES_MAX} characters>"' if not text or text.startswith('--') or len(text) > GIVES_MAX else '')
+        if bad:
+            print(f'SHARE REFUSED: {bad}')
+            return 1
+        if free:
+            plan = items.get(o['from'], {}).get('after', ())
+            o['uses'] = list(dict.fromkeys([*o.get('uses', ()), *(b for b in o['after'] if b not in plan)]))
+            o['after'] = [b for b in o['after'] if b in plan]
+            print(f"{k} starts with the others" + (f", but the user's plan lets it wait for {', '.join(o['after'])}." if o['after'] else '.'))
+        elif uses:
+            o['uses'] = [] if uses == ['none'] else uses
+            print(f"{k} uses {', '.join(o['uses']) or 'nothing of others'} now.")
+        else:
+            now_ = time.time()
+            o.update(gives='' if text.lower().strip('.') == 'none' else text, told=now_, **({'read': now_} if k == i else {}))
+            print(f"Shared: {k} gives this now. Built against it: {', '.join(u for u in items if k in _uses(items, u)) or 'nobody yet'}; the gate tells them.")
+        _shared_file(x)
     elif what == 'claim':
         kind, num = ' '.join(a[2:4]) if len(a) > 3 and '--session' not in a[2:4] else '', x.setdefault('claims', {})
         if not kind or num.get(kind.lower(), i) != i:
@@ -1944,13 +2180,17 @@ def _clash(a, b):
     return any(p == q or p.startswith(q + os.sep) or q.startswith(p + os.sep) for p in a for q in b)
 
 
-def _put(x, i, dropped):
-    """Write down what this turn put into the lane copy. Returns why it does not count ('' = it does)."""
+def _put(x, i, dropped, need=False):
+    """Write down what this turn put into the lane copy. Returns why it does not count ('' = it does). need: it has to hold something."""
     root, it = _real(_area(x, i)), x['items'][i]
     same = _spare(x, i, [os.path.relpath(q, root) for q in _walk(x['turns'][i]['files'])])
     if same:
         return f"these files of the lane copy are the same as the original: {_some(same)}. Delete them there: only changed files are kept"
     changed, lost, added = _compare(x, i)
+    it['put'] = bool(it.get('put') or any(os.path.isfile(p) for p in changed))
+    if need and not it['put'] and not dropped:
+        return (f"nothing of your job is in the lane copy {_area(x, i)}: copy your changed files from {_work(x, i)} into it, run the check there, then `done`. "
+                'It truly changes nothing: --nothing "<why>"')
     if lost and not dropped:
         return ('your join took out lines that other jobs had put there since your work copy was made. Put them back, or say why they go with --dropped "<why>":\n'
                 + '\n'.join(f'{j}: {l}' for j, ls in lost.items() for l in ls[:6]))
@@ -1963,12 +2203,13 @@ def _put(x, i, dropped):
 def _spare(x, i, names=None):
     """Files a lane copy or the new program holds without need. Put back to the original is a change when a finished lane had changed it."""
     root = _real(_area(x, i))
-    return [n for n in _needless(root, x['real'], names) if x['items'][i]['stage'] == 'merge' or not os.path.exists(os.path.join(x['joined'], n))]
+    return [n for n in _needless(root, x['real'], names) if x['items'][i].get('whole') or not os.path.exists(os.path.join(x['joined'], n))]
 
 
 def _begun(x, lane):
-    """When the first builder of this lane made its work copy."""
-    return min([it['begun'] for it in x['items'].values() if it['from'] == lane and 'of' not in it and it.get('begun') and it['stage'] != 'split'], default=0)
+    """When the first builder of this lane, or of this group of lanes, made its work copy."""
+    lanes = _bases(x['items'], lane)
+    return min([it['begun'] for it in x['items'].values() if it['from'] in lanes and 'of' not in it and it.get('begun') and it['stage'] != 'split'], default=0)
 
 
 def _inside_names(root):
@@ -1976,22 +2217,24 @@ def _inside_names(root):
 
 
 def bring(pid, i, session):
-    """Put the files of the checked lanes into the new program, as far as nobody else changed them. The others are named: they are merged by hand."""
+    """Put the files of the checked lanes into their group, or into the new program, as far as nobody else changed them. The others are named: they are merged by hand."""
     import shutil
     x = _live(_load('stamp.json'), session)
     it = (x or {}).get('items', {}).get(i, {})
     if it.get('stage') != 'merge' or it.get('holder') != pid:
         print(f'BRING REFUSED: {pid} holds no merge {i}')
         return 1
-    put, hand, landed = 0, [], x.get('landed', {})
+    put, hand, landed = 0, [], x.get('landed', {}) if it.get('whole') else {}
     owner = {n: t for t in landed for n in _snapped(x, t, 'lane')}
+    to = _area(x, i)
+    os.makedirs(to, exist_ok=True)
     done = _snapped(x, i, 'brought')   # run twice: what was merged by hand meanwhile stays
     for t in it['lanes']:
         root = _lane_dir(x, t)
         for n in _inside_names(root):
-            src, dst = os.path.join(root, n), os.path.join(x['joined'], n)
+            src, dst = os.path.join(root, n), os.path.join(to, n)
             if n == DELETED:
-                names = dict.fromkeys(_gone(x) + [l.strip() for l in _lines(src) or [] if l.strip()])
+                names = dict.fromkeys(_gone(x, to) + [l.strip() for l in _lines(src) or [] if l.strip()])
                 with open(dst, 'w', encoding='utf8') as f:
                     f.write('\n'.join(names) + '\n')
                 continue
@@ -2006,10 +2249,10 @@ def bring(pid, i, session):
                 os.replace(dst + '.bringing', dst)
                 put, done[f'{t}/{n}'], owner[n] = put + 1, 1, t
             elif not _equal(src, dst):
-                hand.append(f"{n}: {t} has {src.replace(chr(92), '/')}, the new program has it from {owner.get(n, 'an earlier try')}, the original is {os.path.join(x['real'], n).replace(chr(92), '/')}")
-    hand += [f'{n}: one lane takes it out ({DELETED}), another one changed it. Keep the file or the line, not both' for n in _gone(x) if os.path.exists(os.path.join(x['joined'], n))]
+                hand.append(f"{n}: {t} has {src.replace(chr(92), '/')}, {os.path.join(to, n).replace(chr(92), '/')} is from {owner.get(n, 'an earlier try')}, the original is {_under(x, i, n).replace(chr(92), '/')}")
+    hand += [f'{n}: one lane takes it out ({DELETED}), another one changed it. Keep the file or the line, not both' for n in _gone(x, to) if os.path.exists(os.path.join(to, n))]
     _keep_snap(x, i, 'brought', done)
-    print(f"{put} files put into {x['joined']}." + (f"\nBY HAND, both sides stay ({len(hand)}):\n" + '\n'.join(hand) if hand else ' Nothing to merge by hand.'))
+    print(f"{put} files put into {to}." + (f"\nBY HAND, both sides stay ({len(hand)}):\n" + '\n'.join(hand) if hand else ' Nothing to merge by hand.'))
     return 0
 
 
@@ -2021,16 +2264,16 @@ def _log_end(log):
 
 
 def _land(x, i, a, not_done, dropped):
-    """The end of a merge: every line of every lane is in the new program, and its tests ran. Returns why it is not ('' = the lanes are in)."""
-    items, it, landed = x['items'], x['items'][i], x.setdefault('landed', {})
+    """The end of a merge: every line of every lane is in the group or the new program, and the tests ran. Returns why it is not ('' = the lanes are in)."""
+    items, it, landed, to = x['items'], x['items'][i], x.setdefault('landed', {}), _area(x, i)
     back, log = _opt(a, '--back').replace(',', ' ').split(), _opt(a, '--tests').strip()
-    check = {items[k]['from']: k for k in it['of']}
-    bad = [t for t in back if t not in check or items[check[t]].get('again')]
+    check, whole = {items[k]['from']: k for k in it['of']}, it.get('whole')
+    bad = [t for t in back if t not in check or 'lanes' in items[check[t]] or items[check[t]].get('again')]
     if bad:
         return f"--back names a lane of this merge that was not sent back before; {', '.join(bad)} is not one: fix it here, or say it with --open"
     if '--back' in a and not (back and not_done):
         return '--back needs a lane, and --not "<what is broken>"'
-    owed = [l['cmd'] for l in x.get('later', []) if not l.get('ran')]
+    owed = [l['cmd'] for l in x.get('later', []) if it.get('last') and not l.get('ran')]
     if owed or not NO_TESTS.match(log):
         code = _log_end(log)
         if code is None:
@@ -2039,7 +2282,7 @@ def _land(x, i, a, not_done, dropped):
             return f'{log} is older than this merge: run the tests on what is there now'
         if code != '0' and not _opt(a, '--despite').strip():
             return f'the tests ended with EXIT {code}: fix it, send the broken lane --back, or say with --despite which fail and why they may'
-    ours, added, gone, lost = [t for t in it['lanes'] if t not in back], {}, set(_gone(x)), []
+    ours, added, gone, lost = [t for t in it['lanes'] if t not in back], {}, set(_gone(x, to)), []
     for t in it['lanes']:
         root = _lane_dir(x, t)
         added[t] = {}
@@ -2048,48 +2291,58 @@ def _land(x, i, a, not_done, dropped):
                 was = _tally(_lines(os.path.join(x['real'], n)))
                 added[t][n] = [l for l, c in _tally(_lines(os.path.join(root, n))).items() if c > was.get(l, 0)]
         lost += [f'{t}: {n} is not in {DELETED}' for n in (l.strip() for l in _lines(os.path.join(root, DELETED)) or []) if n and n not in gone and t in ours]
-    both = [n for n in gone if os.path.exists(os.path.join(x['joined'], n))]
+    both = [n for n in gone if os.path.exists(os.path.join(to, n))]
     if both:
-        return f"{_some(both)}: in the new program and in its {DELETED} too. Keep the file or the line, not both"
+        return f"{_some(both)}: in {to} and in its {DELETED} too. Keep the file or the line, not both"
     for t in back:
-        left = [n for n in added[t] if _equal(os.path.join(_lane_dir(x, t), n), os.path.join(x['joined'], n)) and not any(n in added[o] for o in ours)]
+        left = [n for n in added[t] if _equal(os.path.join(_lane_dir(x, t), n), os.path.join(to, n)) and not any(n in added[o] for o in ours)]
         if left:
-            return f"{t} goes back, and its files are still in the new program: {_some(left)}. Take them out, run the tests again"
-    # a lane that was in before these began is what they built on: what they took out of it, they took out on purpose
-    begun = min((_begun(x, t) for t in ours), default=0)
-    for t, files in {**{t: _snapped(x, t, 'lane') for t, when in landed.items() if when > begun}, **{t: added[t] for t in ours}}.items():
+            return f"{t} goes back, and its files are still in {to}: {_some(left)}. Take them out, run the tests again"
+    begun = {t: _begun(x, t) for t in ours}
+    for t, files in {**{t: _snapped(x, t, 'lane') for t in landed if whole}, **{t: added[t] for t in ours}}.items():
         for n, new in files.items():
-            p = os.path.join(x['joined'], n)
+            p = os.path.join(to, n)
+            # a lane that was in before another began is what that one built on: what it took out, it took out on purpose
+            heirs = [added[o][n] for o in ours if t not in ours and n in added[o] and begun[o] > landed[t]]
+            if heirs:
+                new = [l for l in new if all(l in h for h in heirs)]
             if not os.path.exists(p):
-                lost += [f'{t}: {n} is missing'] if n not in gone and not (t in ours and _equal(os.path.join(_lane_dir(x, t), n), os.path.join(x['real'], n))) else []
+                lost += [f'{t}: {n} is missing'] if n not in gone and not heirs and not (t in ours and _equal(os.path.join(_lane_dir(x, t), n), os.path.join(x['real'], n))) else []
             elif new and _lines(p) is not None:
                 now = _tally(_lines(p))
                 lost += [f'{t}: {n}: {l[:110]}' for l in new if l not in now]
             elif t in ours and _lines(p) is None and not _equal(os.path.join(_lane_dir(x, t), n), p):
                 lost += [f'{t}: {n} is not the file of this lane (no text, so the two cannot be compared line by line)']
     if lost and not dropped:
-        return ('the new program does not hold all of the lanes. Put it in, or say why it goes with --dropped "<why>":\n' + '\n'.join(lost[:12]) + (f'\nand {len(lost) - 12} more' if len(lost) > 12 else ''))
-    if x.get('disk'):
-        x['disk']['joined'] = max(x['disk']['joined'], _size(x['joined']))
-    x['tests'] = log if NO_TESTS.match(log) else os.path.abspath(log)
-    for l in x.get('later', []):
-        l['ran'] = True
+        return (f'{to} does not hold all of the lanes. Put it in, or say why it goes with --dropped "<why>":\n' + '\n'.join(lost[:12]) + (f'\nand {len(lost) - 12} more' if len(lost) > 12 else ''))
+    if whole:
+        if x.get('disk'):
+            x['disk']['joined'] = max(x['disk']['joined'], _size(x['joined']))
+        x['tests'] = (log if NO_TESTS.match(log) else os.path.abspath(log)) if it.get('last') else ''   # a merge that others waited for ran only a part of them
+        for l in x.get('later', []) if it.get('last') else ():
+            l['ran'] = True
+        for t in ours:
+            for k in _checks(items, check[t]):
+                items[k]['landed'] = True
+            landed.update(dict.fromkeys((t, *_bases(items, t)), time.time()))
+        # what is gone from here on was taken out on purpose: only what is there now is asked of the next merge
+        for t in landed:
+            kept = {}
+            for n, new in (added[t] if t in ours else _snapped(x, t, 'lane')).items():
+                if os.path.exists(os.path.join(to, n)):
+                    now = _tally(_lines(os.path.join(to, n))) if new else {}
+                    kept[n] = [l for l in new if l in now]
+            _keep_snap(x, t, 'lane', kept)
     for t in ours:
-        items[check[t]]['landed'], landed[t] = True, time.time()
         if os.path.isdir(_lane_dir(x, t)):
             DROP.append(_lane_dir(x, t))
-    # what is gone from here on was taken out on purpose: only what is there now is asked of the next merge
-    for t in landed:
-        kept = {}
-        for n, new in (added[t] if t in ours else _snapped(x, t, 'lane')).items():
-            if os.path.exists(os.path.join(x['joined'], n)):
-                now = _tally(_lines(os.path.join(x['joined'], n))) if new else {}
-                kept[n] = [l for l in new if l in now]
-        _keep_snap(x, t, 'lane', kept)
+    if not ours:   # all of them were sent back: there is nothing to put anywhere
+        it['landed'] = True
     for t in back:
         items[f'{check[t]}-again'] = {**items[check[t]], 'stage': 'audit', 'log': [], 'since': time.time(), 'born': time.time(), 'again': True, 'merge': None, 'holder': None,
-                                      'what': f"{t} broke the new program: {not_done}. Repair it in its lane copy."}
+                                      'what': f"{t} does not work with the others: {not_done}. Repair it in its lane copy."}
         it['lanes'].remove(t)
+        it['of'].remove(check[t])
     return ''
 
 
@@ -2106,6 +2359,12 @@ def _finish(x, pid, i, a):
         p, f, new, mine = _notes(x, i, s), _notes(x, i, 'jobs', 'json'), {}, i in x.get('turns', {})
         if not (os.path.isfile(p) and os.path.getsize(p) > 20):
             return f'write your notes first: {p}'
+        loose = _loose(items) if s == 'tie' else []
+        if loose:
+            return 'loose ends of the shared info are left. `share` settles each (the info, "none", or --uses):\n' + '\n'.join(loose)
+        seams = re.search(r'SEAM FAULTS:\**[ \t]*(\d+)', open(p, encoding='utf8', errors='replace').read()) if s == 'merge' else None
+        if s == 'merge' and not seams:
+            return f'{p} needs the line SEAM FAULTS: <how many things did not fit between the parts, 0 when all did>'
         if back:
             bad = [b for b in back if b not in items or b == i or _over(items, b)]
             if bad or s != 'build':
@@ -2122,14 +2381,14 @@ def _finish(x, pid, i, a):
             x.setdefault('lost', []).append([f"{i} was begun before {', '.join(back)}, which it rests on", time.time() - h['t']])
             it['holder'], h['item'], h['asked'] = None, None, None
             return ''
-        end = s in ('audit', 'merge')
+        end = s in ('audit', 'merge', 'tie')
         if end and owner:   # the lane goes on, the question stays open
             point, owner = '; '.join(t for t in (point, f'waits for the user: {owner}') if t), ''
         first = _waits(items, i) if s == 'build' and not not_done else []
         if first:
             return f"{i} rests on {', '.join(first)}, not joined yet: `done` with --after {','.join(first)} hands it back until they are"
-        if nothing and (s != 'build' or mine):
-            return '--nothing is for a job that never took its turn: ' + ('you have files of the lane copy, so put them back or say what changed' if mine else 'say it in your notes')
+        if nothing and (s != 'build' or mine and any(os.path.isfile(q) for q in _compare(x, i)[0])):
+            return '--nothing is for a job that changed nothing: ' + ('you changed files of the lane copy, so put them back or say what changed' if mine else 'say it in your notes')
         if s == 'build' and not (mine or not_done or nothing or owner):
             return (f"{i} is not joined yet: `{_call(x, 'join', pid, i, 'FILES')}` (FILES: what it changes there), put it into {_area(x, i)}, run its check there. "
                     'It changes nothing there: `done` with --nothing "<why>"')
@@ -2175,7 +2434,7 @@ def _finish(x, pid, i, a):
                 return f"{f}: {'; '.join(bad)}"
             bad = []
             for k, n in new.items():
-                same = {o: _near(n['files'], items[o]['files']) for o in items if o not in (i, *n['after'], *n['before'], *cover) and items[o]['stage'] not in ('cancelled', 'split')}
+                same = {o: _near(n['files'], items[o]['files']) for o in items if o not in (i, *n['uses'], *n['after'], *n['before'], *cover) and items[o]['from'] not in n['uses'] and items[o]['stage'] not in ('cancelled', 'split')}
                 same = {o: f for o, f in same.items() if f}
                 if same and not n['unlike']:
                     words = lambda t: {w for w in re.findall(r'\w{4,}', t.lower())}
@@ -2184,7 +2443,7 @@ def _finish(x, pid, i, a):
                         f"    {o} ({'joined' if items[o]['stage'] == 'done' else 'open'}; {', '.join(same[o][:2])}): {items[o]['what'][:120]}" for o in near[:8])
                         + (f'\n    and {len(near) - 8} more' if len(near) > 8 else ''))
             if bad:
-                return ('there are jobs on the same files, open or joined. The same work: take yours out of ' + f + '. It needs one of them: "after" or "before". '
+                return ('there are jobs on the same files, open or joined. The same work: take yours out of ' + f + '. It needs something of one of them: "uses". '
                         'Else say in the new job why it is none of them: "unlike": "<why>". Then run `done` again.\n' + '\n'.join(bad))
         # a list under another name is read by nobody: two jobs were lost that way (round om1)
         for q in sorted(os.listdir(os.path.dirname(p))):
@@ -2197,17 +2456,19 @@ def _finish(x, pid, i, a):
                 if lost:
                     return f"{q} holds jobs that are on no list: {', '.join(map(str, lost))}. New jobs go into {f}: put them there and run `done` again"
         if mine:
-            why = _put(x, i, dropped)
+            why = _put(x, i, dropped, not (not_done or nothing or owner))
             if why:
                 return why
-        elif end:
+        elif end and s != 'tie':
             same = _spare(x, i)
             if same:
                 return f"{_area(x, i)} holds files that are the same as the original: {_some(same)}. Delete them there: only changed files are kept"
             why = _land(x, i, a, not_done, dropped) if s == 'merge' else ''
             if why:
                 return why
+            it['seams'] = int(seams[1]) if seams else 0
             if '--back' in a:
+                it['backs'] = len(_opt(a, '--back').replace(',', ' ').split())
                 not_done = ''   # that lane is on the list again
         elif s == 'build':   # the files it really changed, by its notes: the scout's list is often short
             m = re.search(r'FILES:\**[ \t]*(.+)', open(p, encoding='utf8', errors='replace').read())
@@ -2223,10 +2484,12 @@ def _finish(x, pid, i, a):
         if s == 'scout':
             it['empty'] = not new   # done already, says the scout: the check of the lane proves it
         it['stage'] = 'split' if new and s == 'scout' else 'done'
+        if s == 'tie':
+            _shared_file(x)
         if s == 'audit' and not any(True for _ in _held(_lane_dir(x, it['from']))):   # nothing changed: nothing to merge
             it['landed'] = True
             x.setdefault('landed', {})[it['from']] = time.time()
-        if s == 'build' and (mine or nothing) and not owner and os.path.isdir(_work(x, i)):
+        if s == 'build' and (it.get('put') or nothing) and not owner and os.path.isdir(_work(x, i)):
             DROP.append(_work(x, i))
             if x.get('disk'):
                 x['disk']['work'] += _size(_work(x, i))
@@ -2237,7 +2500,7 @@ def _finish(x, pid, i, a):
         if i in closes and it.get('open'):   # before a new point of this level is written down
             it['closed'] = f"{it.pop('open')} (settled by {i})"
         if not_done or point:
-            it['open'] = f"{s}{', NOT JOINED' if s == 'build' and not mine and not nothing else ''}: {'; '.join(t for t in (not_done, point) if t)}"
+            it['open'] = f"{s}{', NOT JOINED' if s == 'build' and not it.get('put') and not nothing else ''}: {'; '.join(t for t in (not_done, point) if t)}"
             it['short'] = bool(not_done)
         if by:
             it['covered'] = by
@@ -2277,12 +2540,22 @@ def _finish(x, pid, i, a):
     return ''
 
 
-def amend(i, session, note, after, by):
+def amend(i, session, note, after, by, settled=''):
     """The dispatcher corrects a job nobody has begun: a note for whoever gets it, what it waits for, or that another job did it."""
     st = _load('stamp.json')
     x = _live(st, session) or {'items': {}}
-    it, after = x['items'].get(i), after.replace(',', ' ').split()
-    bad = ('no such job in a round of this session' if not it else
+    it, after, late = x['items'].get(i), after.replace(',', ' ').split(), [r for r in x.get('next', []) if r['id'] == i]
+    if settled.strip() and (it and it.get('open') or late):
+        if it and it.get('open'):
+            it.update(closed=f"{it.pop('open')} (settled: {' '.join(settled.split())})", short=False)
+        if late:
+            x['next'] = [r for r in x['next'] if r['id'] != i]
+            with open(_notes(x, 'next', 'round', 'json'), 'w', encoding='utf8') as f:
+                json.dump(x['next'], f, indent=1, ensure_ascii=False)
+        _save_stamp(st)
+        print(f'{i} is settled: it is off the report.')
+        return 0
+    bad = (f'{i} has no open point and waits for no next round' if settled.strip() else 'no such job in a round of this session' if not it else
            'a word on it is needed: --note, --after or --covered-by' if not (note or after or by) else
            f"it is {it['stage']}" if it['stage'] not in DOES else
            f"{it['holder']} has it: SendMessage" if it.get('holder') else
@@ -2314,13 +2587,17 @@ def look(session, watching=False):
         _guard_folders(x, session)
         x['time'] = time.time()   # the dispatcher is here: a plan that ran out runs on
     _crew(x)
-    orders, quiet = _orders(x, fresh=watching), _quiet(x)
-    _save_stamp(st)
+    orders, quiet, now = _orders(x, fresh=watching), _quiet(x), time.time()
+    say = now - x.get('said', 0) >= UPDATE_GAP
     if watching and not orders and quiet.startswith('Nothing'):
+        _save_stamp(st)
         return None
+    x['said'] = now if say else x['said']
+    _save_stamp(st)
     if not watching and any(h.get('item') for h in x['men'].values()):
         print('IN HAND: ' + ', '.join(f"{h['item']} {i}" for i, h in x['men'].items() if h.get('item')))
-    print(_state(x) + '\nUPDATE (the only text that goes to the user while jobs are open): ' + _update(x, session) + '\n' + (orders or quiet) + ('\nThen run `watch` again in the background.' if orders else ''))
+    print((_state(x) + '\nUPDATE (the only text that goes to the user while jobs are open): ' + _update(x, session) if say else _state(x) + '\nNO UPDATE NOW: the user had one a moment ago. End this turn with a single "-".')
+          + '\n' + (orders or quiet) + ('\nThen run `watch` again in the background.' if orders else ''))
     return 0
 
 
@@ -2438,7 +2715,7 @@ def _chart(x):
     time_ = ', '.join(f'{NAMES[m]} {pace[m]:.0f} min' for m in NAMES) + ' per job, measured' if all(pace.values()) else 'not measured yet for this way of working'
     return '\n'.join([f"## Round: {x['task']}",
                       f"**{len(items)} task{'s' * (len(items) > 1)}**, each in its own lane: {', '.join(items)}." + (f" Waits: {'; '.join(waits)}." if waits else ''),
-                      f"**Helpers:** {n} Haiku{'s' * (n > 1)} to list the work, a Sonnet for every free job, one Opus per task to check and merge. All at {EFFORT} effort.",
+                      f"**Helpers:** {n} Haiku{'s' * (n > 1)} to list the work, a Sonnet for every free job, one Opus per task to check it; they merge side by side. All at {EFFORT} effort.",
                       f'**Time:** {time_}. The time left shows once the work is counted.'])
 
 
@@ -2644,8 +2921,10 @@ def guard(data, sid):
             return _refuse(f"{os.path.basename(f)} is part of the gate. It is changed only with the mode off, and only "
                            "the user turns it off ('/bigboss off').")
     if tool in ('Bash', 'PowerShell') and working and _blind(str(ti.get('command') or '')) >= BLIND:
-        return _refuse('a blind wait, so NOTHING of this command ran, no script in it was written either: send the rest again without the sleep. Wait for the thing itself, with a cap '
-                       "(n=0; until grep -q DONE x.log || [ $((++n)) -gt 60 ]; do sleep 2; done). Better: run the command itself in the foreground with timeout 600000, or in the background while you do another part of your job.")
+        return _refuse('a blind wait, so NOTHING of this command ran, no script in it was written either: send the rest again without the sleep. Wait for the log itself: `gate.py wait <log>` ends when the log ends with EXIT <code>. '
+                       "Better: run the command itself in the foreground with timeout 600000, or in the background while you do another part of your job.")
+    if tool in ('Bash', 'PowerShell') and working and WIDE.search(str(ti.get('command') or '')) and '-maxdepth' not in str(ti.get('command')):
+        return _refuse('a search through a whole drive or home folder. Forgotten ones ate the memory of a whole round. Name the folder of the round it can be in.')
     if tool in ('Bash', 'PowerShell') and working:
         why = _long_in_turn(data, ti, sid)
         if why:
@@ -2715,7 +2994,7 @@ def launch(ti, sid):
             text = HELPER.format(id=pid, job=LEVEL_JOB[model], ram=f" | MEMORY CAP FOR ALL HELPERS: {x['ram']:g} GB" if x.get('ram') else '',
                                  slow=SLOW, rules=rules, take=_call(x, 'take', pid), done=_call(x, 'done', pid, '<job>'),
                                  claim=_call(x, 'claim', pid, '<job>', '"<what>"', '<number>'), pin=_call(x, 'pin', pid, '<job>', '"<text>"'),
-                                 heavy=_call(x, 'heavy', pid, '<job>', '<GB it needs>', '"<what>"'))
+                                 wait=_call(x, 'wait', '<log>'), heavy=_call(x, 'heavy', pid, '<job>', '<GB it needs>', '"<what>"'))
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'allow',
                                                      'updatedInput': {**ti, 'prompt': f"{text}\nFROM THE DISPATCHER: {str(ti.get('prompt') or '').strip()}"}}}))
             return 0
@@ -2755,7 +3034,7 @@ def _slow(sid, who, ms, cmd):
     """Write the slow command down for the round's report, and repeat the rule to the one that ran it, at most once a minute."""
     with _lock():
         log = _load('commands.json')
-        if not re.search(r'gate\.py["\']? +(join|watch|heavy)\b', cmd):   # those two wait on purpose; the join line is measured by itself
+        if not re.search(r'gate\.py["\']? +(join|watch|heavy|wait)\b', cmd):   # those two wait on purpose; the join line is measured by itself
             log[sid] = (log.get(sid, []) + [[ms / 1000, _short(cmd)]])[-500:]
             _dump('commands.json', log)
         if ms < REMIND_MS:
@@ -2864,7 +3143,7 @@ def cli(a):
     if a[:1] == ['new']:
         names = [t for t in a[1:] if not t.startswith('--') and t != s] or ['A']
         print(json.dumps({'task': '', 'words': '', 'board': '', 'real': '', 'joined': '', 'lesson_tags': [], 'lessons': '', 'protected': None,
-                          'tasks': [{'id': t, 'what': '', 'files': [], 'steps': None, 'after': []} for t in names]}, indent=1))
+                          'tasks': [{'id': t, 'what': '', 'files': [], 'steps': None, 'uses': [], 'after': []} for t in names]}, indent=1))
         return 0
     if a[:1] == ['round'] and a[1:2] in (['start'], ['end']):
         return (round_cmd(a[1], s, _opt(a, '--nothing-lost'), _opt(a, '--name'), _opt(a, '--unmerged')))
@@ -2895,8 +3174,8 @@ def cli(a):
     if a[:1] == ['crew']:
         return look(s)
     if a[:1] == ['amend'] and len(a) > 1:
-        return amend(a[1], s, _opt(a, '--note'), _opt(a, '--after'), _opt(a, '--covered-by'))
-    if a[:1] in (['take'], ['join'], ['done'], ['release'], ['claim'], ['heavy'], ['pin']):
+        return amend(a[1], s, _opt(a, '--note'), _opt(a, '--after'), _opt(a, '--covered-by'), _opt(a, '--settled'))
+    if a[:1] in (['take'], ['join'], ['done'], ['release'], ['claim'], ['share'], ['heavy'], ['pin']):
         return helper_cmd(a[0], a[1:], s)
     print(__doc__)
     return 1
@@ -2909,6 +3188,12 @@ if __name__ == '__main__':
         sys.exit(compare(a[1] if a[1:] and not a[1].startswith('--') else '', _opt(a, '--session')))
     if a[:1] == ['bring']:   # copies files: without the lock too
         sys.exit(bring((a[1:] + [''])[0], (a[2:] + [''])[0], _opt(a, '--session')))
+    if a[:1] == ['wait']:   # a test that runs in the background: no lock, no round
+        log, t = (a[1:] + [''])[0], time.time()
+        while _log_end(log) is None and time.time() - t < JOIN_WAIT:
+            time.sleep(1)
+        print(f'NOT YET: {log or "nothing"} does not end with EXIT <code>. Run the same command again, or do another part first.' if _log_end(log) is None else f'{log} ended with EXIT {_log_end(log)}.')
+        sys.exit(0)
     if a[:1] in (['join'], ['watch'], ['heavy']):   # these wait, so they take the lock again and again instead of keeping it
         wait, step = (JOIN_WAIT, 3) if a[0] != 'watch' else (WATCH_WAIT, 15)
         code = _patient(lambda: cli(a) if a[0] != 'watch' else look(_opt(a, '--session'), True), wait, step)
