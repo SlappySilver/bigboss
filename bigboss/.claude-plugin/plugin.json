@@ -1,8 +1,8 @@
 {
   "name": "bigboss",
   "displayName": "Big Boss",
-  "version": "3.1.1",
-  "description": "Big Boss mode: every task is a lane. Haiku scouts list its jobs, as many Sonnets as there are jobs build them all at once against shared info, Opuses check the lanes and merge them side by side into the new program, and a gate refuses any helper launch outside a round the user said go to.",
+  "version": "3.4.0",
+  "description": "Big Boss mode: every task is a lane. Haiku scouts list its jobs, as many Sonnets as there are jobs build them all at once against shared info, Opuses check the lanes and merge them side by side into the new program (or, when the user ticks it, pieces join as molecules or divide like cells and checks decide what gets in), and a gate refuses any helper launch outside a round the user said go to.",
   "author": { "name": "SlappySilver" },
   "keywords": ["orchestration", "subagents", "critical-path"]
 }

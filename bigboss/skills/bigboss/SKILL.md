@@ -52,7 +52,7 @@ find out what the work is, and the gate counts it. One line per task:
   the board. This is the normal case for two tasks that belong together.
 - `after`: only what cannot even be WRITTEN before the other is finished: it deletes the old way, checks the whole, or the user has to look first.
   `before`: a task that has to wait for this one. Every `after` makes the round longer: it waits until ALL of the other task is built, checked and
-  merged. No task that only compiles or runs all tests: the last merge does that.
+  merged. No task that only compiles or runs all tests: the last merge and the final audit do that.
 
 And for the round:
 - `board`: the round's folder. Write its `RULES.md` once: safety rules, forbidden files, build traps, how many builds may run at once, the real build's
@@ -69,16 +69,28 @@ And for the round:
   need"): no work copy of it, no test copy, no backup. A job's own changed files lie in `<joined>_work/<job>`, those of a lane in `<joined>_lanes/<task>`; both are deleted when they are in.
 - `protected`: every folder nobody may change: the user's own data, game dumps, their real layout ([] = none; `"!<folder>"` leaves one
   inside it out). The gate compares it after every job, whatever wrote there, and a change stops the round.
+- `mode`: only when the user already named a structure (`lanes`, `molecules`, `cells`). It marks that one in the box; their tick decides, also then.
 - `lesson_tags`: this project's round prefixes, e.g. ["pt", "pp"]; `lessons`: how each printed lesson that touches this
   round was applied.
 
 Run `G check plan.json` and fix what it refuses.
 
 **STEP 4, THE BOX.** Send the chart it printed, then put up the box it printed. Any wish for a change, however worded: edit
-the plan, `check`, chart, box again. Nothing launches before the tick, not even a scout.
+the plan, `check`, chart, box again. Nothing launches before the tick, not even a scout. The box also asks for the structure. The gate always recommends lanes; they run
+when nothing else is ticked. Never choose for them, and never change it later.
 
 **STEP 5, THE START.** `G go plan.json`, then `G round start --name <round>`. It names the first scouts. Too little free space on the drive
 is refused: tell the user. `G disk <GB>` changes the limit, only on their word.
+
+**STEP 5b, THE LAWS (only molecules and cells; `go` says so).** Nobody checks the whole on the way there, so the laws do. Take real time for them, before any helper starts:
+1. Read the code the tasks touch, and how parts of this program agree with each other today. Write `<board>/laws.json`, 1 to 10 laws. A law is what makes parts fit that never hear of
+   each other: names, units, kinds of errors, what may use what, where shared things are, what must stay as it is. Nothing about style.
+2. Give each law a check where one is possible: one program with its arguments, no shell signs; longer than a line = a script in `<board>/checks/`. Checks run in the board folder.
+   `BIGBOSS_LAYERS` holds the folders to look in, first one first (work copy, new program, real program); `BIGBOSS_OUT` is a folder for what they write. So first write a small runner
+   beside RULES.md that builds or tests the program out of these folders, and say in RULES.md how it is called: the checks of all pieces use it. No check measures time, and each takes under 5 minutes.
+3. See that they fit: do two laws contradict each other? Can every task be built without breaking one? Break each law once on purpose, in a scratch file: does its check notice?
+4. `G laws` runs them on the real program. A law whose check fails there is wrong, or it is a goal of this round (`"goal": true`). Show the laws it prints, put up its box.
+   They want another law: change the file, `G laws`, show, box again. After their Yes: `G round start`.
 
 **STEP 6, THE ROUND.** The helpers run it: each takes a job, does it, hands it on and gets the next one. You only bring people:
 1. LAUNCH NOW: launch everybody it names in one message. The Agent call's `description` is the name; `model`, `effort` and `subagent_type` are
@@ -108,8 +120,18 @@ it all together", and "a Crystaline structure of agents": every task is a lane a
   and not made, made and not used. It is not done while one is left. Jobs that share nothing do not wait for it.
 - One Sonnet for every job, all at the same time, each in a copy of its own, with a stand-in for what is not there yet. What a job gives changes: `share`, and whoever uses it is told.
 - A lane with nothing left to build: an Opus puts its parts together and checks it (about 15 minutes).
-- Checked lanes are merged two or three at a time, side by side, each group with the tests it touches; groups become bigger groups the same way, and the last few go into
-  `joined`, with the whole build and all tests. A lane that breaks its group goes back alone, the others go on.
+- Checked lanes are merged two or three at a time, side by side, each group with the tests it touches; then all groups go straight into
+  `joined`, with the whole build. All tests run once after that, by you (step 7). A lane that breaks its group goes back alone, the others go on.
+
+In the two other structures you do the same: launch, wake, `watch`. What happens there:
+- Every piece has a check of its own. `done` runs it, with the laws and the checks of the pieces it is connected to; what passes is in, and nobody judges it. What fails goes to the next
+  stronger model with the reason. Helpers read only what their piece is connected to. There is no `join`, no `pin`, and no lane.
+- Molecules: one Opus writes only what everything stands on and lists the pieces (nobody hurries it), then all are built at once. A piece and what it needs are in and do not fit: that
+  bond is repaired, by a light model first, then by the builders of both sides, four turns at most.
+- Cells: one cell holds the whole job. A part over 300 lines divides into 2 to 4, a smaller one is built, only inside its own files. A mother hears again of her part only when something in it fails.
+- A check that proves nothing, or is wrong, is changed only with `recheck`: the gate measures the new one, and somebody else than the builder decides.
+- Nothing moves any more: all checks and all tests run, what fails is shared out by test file, three rounds at most, then one last merge.
+- `watch` may say that only checks run: go on with `watch`. `--after` and `--covered-by` do not exist there; `--note` does.
 Nobody waits. There is no limit on helpers but the one of the app and the number ticked. You never hold one back for another.
 
 Quiet: from the start until ALL JOBS ARE JOINED you write NO text between tool calls. but the UPDATE line `crew` and `watch` print, every five minutes at most,
@@ -126,14 +148,19 @@ A message from the user during the round is one of four, whatever its wording:
 
 Not sure which: one box with those four as options.
 
-**STEP 7, THE FINAL AUDIT.** `crew` says ALL JOBS ARE JOINED: every lane is checked, and the last merge ran the tests on all of it. An audit command of the user's own (ten audits, say)
-runs only when they ask for it. Now you: use the new program with your own hands. (A project rule against opening the program wins: say so
-under "Not proven".) Read `jobs/WHOLE.open.md`: every line nobody could prove. Then `joined` goes into the real program: after the merge (and the lines of `_deleted.txt`) `G compare`
-names every file that is missing, differs or should be gone; `G compare <folder>` does it for another place it was installed to. All there:
-delete `joined`, and every test folder, log and old build of the round. `round end` is refused while a copy is left. The user has not agreed
-to the merge yet: `G round end --unmerged "<why>"`, and the report tells them where it lies. Then prove it: `G final [--tests <log>] --used "<first button> -> .. -> <result>" --built <file>`. Without --tests the log of the
-last merge counts, when that one ran all of them; one of yours ends with a line `EXIT <code>`; the clicks are yours, with the real mouse; a fix after the tests needs them again. (Nobody may open the program: `--used "none: <why>"`.)
-Without it `round end` is refused.
+**STEP 7, THE FINAL AUDIT.** `crew` says ALL JOBS ARE JOINED: every lane is checked and in `joined`. The merges ran only the tests of their parts. An audit command of the user's own (ten audits, say)
+runs only when they ask for it. Now you, in this order:
+1. Start ALL tests on `joined` once, in the background, the way RULES.md says, with the long ones `jobs/WHOLE.open.md` names: `<tests> > <log> 2>&1; echo "EXIT $?" >> <log>`.
+2. While they run, use the new program with your own hands, and read `jobs/WHOLE.open.md`: every line nobody could prove. Write down what is wrong and change nothing yet: a file
+   changed under a running test proves nothing. (A project rule against opening the program wins: say so under "Not proven".)
+3. The tests have ended: fix what they found and what you saw together, in `joined`. Then run only the tests that failed and the tests of the files you changed, into a second log. A test that
+   fails now and then: repair the test, run that one several times. Not all tests again.
+4. `joined` goes into the real program: after the merge (and the lines of `_deleted.txt`) `G compare` names every file that is missing, differs or should be gone; `G compare <folder>` does it for
+   another place it was installed to. Rebuild when something changed.
+5. Prove it while `joined` is still there: `G final --tests <log> [--again <second log>] --used "<first button> -> .. -> <result>" --built <file>`. The gate names the files that changed since the
+   last merge and asks for the second log; the report says so. The clicks are yours, with the real mouse. (Nobody may open the program: `--used "none: <why>"`.) Without it `round end` is refused.
+6. Delete `joined`, and every test folder, log and old build of the round. `round end` is refused while a copy is left. The user has not agreed to the merge yet: `G round end --unmerged "<why>"`,
+   and the report tells them where it lies.
 
 **STEP 8, THE TIME WASTERS AND LESSONS.** The owner's words (2026-12-21): "make a tracker that showed where all the time went at
 the end. The plugin should also force the session agent to detail any time wasters so the user knows how to correct their
@@ -150,7 +177,8 @@ Any other loss (a job done twice, a send-back, a false report): `G lesson --roun
 now, and where), `proof` per task, `not_proven`, `next`, `your_turn`. One plain line each. `G report` checks it, `G round end` prints the finished report. That text is
 your whole last message. You disagree with a Result? Say so in that task's `proof`. Something changes later (installed, a mistake found): edit the form,
 `G report`, send what it prints. `round end` also prints one row per helper
-(effort, jobs, measured minutes, tokens): fill in each `<n>` from the finished messages and append the rows to `rounds.md`.
+(effort, jobs, measured minutes, tokens) and the tokens by model, by kind of work and per finished job next to earlier rounds. The gate counts them all from the
+transcripts: append it to `rounds.md` as it is, and never write a token number by hand.
 
 ## Tokens
 

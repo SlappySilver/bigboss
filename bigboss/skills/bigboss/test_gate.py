@@ -304,8 +304,8 @@ P = plan(T('B', 'A') + T('C', after=['A']), effort={'opus': 'high'})   # A is li
 c, o = run('check', P, '--session', S)
 ok('a good plan is charted', c == 0 and 'NOTHING MAY LAUNCH YET' in o, o)
 chart = [l for l in o.splitlines() if l.startswith(('## Round', '**'))]
-ok('the chart is four lines: the tasks, what waits, the helpers, and no guessed time',
-   len(chart) == 4 and '**3 tasks**, each in its own lane: B, A, C. Waits: C after A.' in chart[1] and '1 Haiku to list the work' in chart[2] and 'not measured yet' in chart[3], o)
+ok('the chart is five lines: the tasks, what waits, the helpers, the structure, and no guessed time',
+   len(chart) == 5 and '**3 tasks**, each in its own lane: B, A, C. Waits: C after A.' in chart[1] and '1 Haiku to list the work' in chart[2] and 'not measured yet' in chart[4] and chart[3].startswith('**Structure:** lanes recommended. Molecules and cells are experiments: slower and dearer'), o)
 ok('medium effort for every helper, whatever the plan says', 'All at medium effort.' in o, o)
 BOX = json.loads(next(l for l in o.splitlines() if l.startswith('{"questions"')))
 c, o2 = call('AskUserQuestion', **BOX)
@@ -691,7 +691,47 @@ c, o = run('round', 'end', '--session', 'tt')
 ok('some explained, some not: still refused, only the open ones are asked', c == 1 and 'W3: ' in o and 'W1: ' not in o, o)
 for n in (3, 4, 5, 6):
     run('waste', f'W{n}', '--cause', 'plan', '--why', f'reason {n}', '--now', f'change {n}', '--session', 'tt')
+# the tokens: counted from the transcripts of a home of its own
+from datetime import datetime, timezone
+st = json.load(open(os.path.join(ST, 'stamp.json')))
+x = next(p for p in st['plans'] if p['session'] == 'tt')
+x['go_msg'] = at(0)
+json.dump(st, open(os.path.join(ST, 'stamp.json'), 'w'))
+json.dump({'old': {'total': [2e6, 9.0], 'done': 3, 'ended': 1}}, open(os.path.join(ST, 'tokens.json'), 'w'))
+home, a3, merger = tempfile.mkdtemp(prefix='bb-test-home-'), x['items']['a3']['log'][0]['by'], x['items']['merge-1']['log'][0]['by']
+atexit.register(shutil.rmtree, home, True)
+PD = os.path.join(home, '.claude', 'projects', 'p')
+os.makedirs(os.path.join(PD, 'tt', 'subagents'))
+
+
+def talk(name, *says):
+    """One transcript: (message id, minute, model, new input, kept 5 min, kept 1 h, read again, output)."""
+    f = os.path.join(PD, 'tt', 'subagents', f'agent-{name}.jsonl') if name else os.path.join(PD, 'tt.jsonl')
+    if name:
+        json.dump({'description': name}, open(f[:-6] + '.meta.json', 'w'))
+    with open(f, 'w') as h:
+        h.write('{"type":"user"}\n{"type":"assistant","usage" cut off\n')
+        for i, m, model, new, k5, k1, again, out in says:
+            h.write(json.dumps({'type': 'assistant', 'timestamp': datetime.fromtimestamp(at(m), timezone.utc).isoformat().replace('+00:00', 'Z'), 'message': {'id': i, 'model': model, 'usage': {
+                'input_tokens': new, 'cache_creation_input_tokens': k5 + k1, 'cache_creation': {'ephemeral_1h_input_tokens': k1}, 'cache_read_input_tokens': again, 'output_tokens': out}}}) + '\n')
+
+
+talk('', ('l0', -5, 'claude-opus-5-6', 9e6, 0, 0, 0, 0), ('l1', 1, 'claude-opus-5-6', 0, 0, 1e6, 0, 0), ('l2', 2, 'claude-nova-9', 5e5, 0, 0, 0, 0))   # $8; the first is from before the go
+talk('Haiku-1', ('h1', 2, 'claude-haiku-5-5', 1e5, 0, 0, 0, 0), ('h2', 3.5, 'claude-haiku-5-5', 2e5, 0, 0, 0, 0))   # $0.01, and $0.10: over 100,000 is five times as dear
+talk(a3, ('s1', 20, 'claude-sonnet-5-6', 0, 0, 0, 0, 1), ('s1', 20, 'claude-sonnet-5-6', 0, 0, 0, 1e6, 1e5))   # $1.10: one message, written twice
+talk(merger, ('o1', 52, 'claude-opus-5-6', 0, 1e6, 0, 0, 0))   # $5
+env_ = {k: os.environ.get(k) for k in ('USERPROFILE', 'HOME')}
+os.environ.update(USERPROFILE=home, HOME=home)
 c, o = run('round', 'end', '--session', 'tt')
+for k, v in env_.items():
+    os.environ.pop(k) if v is None else os.environ.update({k: v})
+ok('the report has one line of tokens: each message once, only since the go, a model without a price is named',
+   '**Tokens:** 3.9 million, $14.21 at list price' in o and 'No price is known for claude-nova-9' in o and o.count('**Tokens:**') == 1, o)
+ok('tokens by model and by kind of work', all(r in o for r in ('| claude-haiku-5-5 | 0.3 | 0.11 | 1% |', '| scouting | 0.3 | 0.11 | 1% |', '| building | 1.1 | 1.10 | 8% |', '| merging | 1.0 | 5.00 | 35% |',
+                                                             '| leading | 1.5 | 8.00 | 56% |', '| all | 3.9 | 14.21 | 100% |')), o)
+n_done = sum(i['stage'] == 'done' for i in x['items'].values())
+ok('per finished job, next to the rounds before', '| old | 3 | 2.0 | 9.00 | 3.00 |' in o and f'| tt | {n_done} | 3.9 | 14.21 | {14.21 / n_done:.2f} |' in o, o)
+ok('nobody fills in a token number: each helper has its own', '<n>' not in o and re.search(rf'^\| tt \| {a3} \|.*\| 1100 \|$', o, re.M), o)
 ok('all explained: the round ends, and the explanations count as its lessons', c == 0 and '## Round tt: report' in o and '**What else went wrong, and what changes:** none.' in o, o)
 table = {m[0]: float(m[1]) for m in re.findall(r'^\| ([^|]+) \| ([\d.]+) \| \d+% \|$', o, re.M)}
 ok('where the time went: every part measured, and they add up to the 60 minutes',
@@ -933,7 +973,7 @@ join('q1', 'x.c')
 join('q2', 'x.c', wait=5)
 ok('a job that others wait for goes before one that asked earlier', join('q3', 'x.c', wait=5) is None and closed('q1')[0] == 0
    and join('q2', 'x.c', wait=5) is None and 'YOURS' in str(join('q3', 'x.c')))
-r = subprocess.run([sys.executable, '-c', f'import sys; sys.argv = ["gate.py", "join", "{holder("q2")}", "q2", "x.c", "--session", "tj"]; src = open(r"{GATE}", encoding="utf8").read().replace("STUCK = 10 * 60", "STUCK = 10 * 60").replace("JOIN_WAIT, WATCH_WAIT = 540", "JOIN_WAIT, WATCH_WAIT = 1"); exec(compile(src, r"{GATE}", "exec"), {{"__name__": "__main__", "__file__": r"{GATE}"}})'],
+r = subprocess.run([sys.executable, '-c', f'import sys; sys.argv = ["gate.py", "join", "{holder("q2")}", "q2", "x.c", "--session", "tj"]; src = open(r"{GATE}", encoding="utf8").read().replace("STUCK = 10 * 60", "STUCK = 10 * 60").replace("WAIT = 100", "WAIT = 1"); exec(compile(src, r"{GATE}", "exec"), {{"__name__": "__main__", "__file__": r"{GATE}"}})'],
                    capture_output=True, text=True, timeout=60)
 ok('one in line is told who has the file, since when, and its place', 'x.c: q3 (' in r.stdout and 'since' in r.stdout and 'number 1 in line' in r.stdout, r.stdout + r.stderr)
 edit('tj', lambda x: x['turns']['q3'].update(t=time.time() - 700))
@@ -1882,7 +1922,7 @@ run('release', state('gr')['items'][f'{bad}-check-again'].get('holder') or 'nobo
 most, order, o = finish('gr')
 x = state('gr')['items']
 ok('all nine are in the new program, and no folder of a lane or group is left', 'ALL JOBS ARE JOINED' in o and sorted(os.listdir(JOINED)) == [f'{i}1.c' for i in nine.lower()] and not (os.path.isdir(JOINED + '_lanes') and os.listdir(JOINED + '_lanes'))
-   and sum(bool(it.get('whole')) for it in x.values()) <= 2 and all(len(it['lanes']) <= 3 for it in x.values() if 'lanes' in it), o + str(os.listdir(JOINED)))
+   and sum(bool(it.get('whole')) for it in x.values()) <= 2 and all(len(it['lanes']) <= 3 and not any(t.startswith('merge-') for t in it['lanes']) for it in x.values() if 'lanes' in it and not it['whole']), o + str(os.listdir(JOINED)))
 unlock()
 
 o = inside("""gate._unproven = lambda x: None
@@ -1899,7 +1939,7 @@ while True:
         items[k]['stage'] = 'done'
         for c in gate._checks(items, k) if items[k]['whole'] else (): items[c]['landed'] = True
 print(rounds)""")
-ok('ten lanes ready at once: groups of at most three side by side, groups of groups, one last merge', o.startswith('[[3, 3, ') and max(map(max, json.loads(o))) == 3 and len(json.loads(o)[-1]) == 1, o)
+ok('ten lanes ready at once: groups of at most three side by side, then one last merge of all groups', json.loads(o) in ([[3, 3, 3], [4]], [[3, 3, 2], [5]], [[3, 3, 3, 1], [4]]), o)
 
 # faults of round pt19
 builds('v1', 'v2', 'v3', 'v4')
@@ -2004,6 +2044,27 @@ c4, o4 = F2('--tests', log, '--used', USED, '--built', exe)
 ok('failed tests, a script instead of clicks, no build, an old build: refused', c == c2 == c3 == c4 == 1 and 'EXIT 1' in o and 'script call' in o2 and '--built' in o3 and 'not rebuilt' in o4, o + o2 + o3 + o4)
 open(exe, 'w').write('new')
 c, o = F2('--tests', log, '--used', USED, '--built', exe)
+write('e.c', 'fixed', JOINED)
+open(os.path.join(JOINED, 'new.c'), 'w').write('one more file')
+nap()
+c2, o2 = F2('--tests', log, '--used', USED, '--built', exe)
+again = os.path.join(BOARD, 'again.log')
+open(again, 'w').write('two of them\nEXIT 1\n')
+c3, o3 = F2('--tests', log, '--again', again, '--used', USED, '--built', exe)
+open(again, 'w').write('two of them\nEXIT 0\n')
+os.utime(again, (time.time() - 60,) * 2)
+c4, o4 = F2('--tests', log, '--again', again, '--used', USED, '--built', exe)
+ok('files changed after the last merge: named, and their tests have to run again, to the end and after the change', c == 0 and c2 == c3 == c4 == 1 and 'e.c' in o2 and 'new.c' in o2 and '--again' in o2
+   and 'ran again ended with EXIT 1' in o3 and 'older than the last change' in o4, o + o2 + o3 + o4)
+open(again, 'w').write('two of them\nEXIT 0\n')
+open(log, 'w').write('2 failed\nEXIT 1\n')
+c, o = F2('--tests', log, '--again', again, '--used', USED, '--built', exe)
+got = state('tj')['final']['tests']
+ok('one full run that failed, then only what failed and what changed: taken, and the report says so', c == 0 and 'EXIT 1; then 2 files changed (' in got and 'new.c' in got and got.endswith('ran again: EXIT 0'), o + got)
+os.remove(os.path.join(JOINED, 'new.c'))
+write('e.c', 'x', JOINED)
+open(log, 'w').write('all passed\nEXIT 0\n')
+c, o = F2('--tests', log, '--used', USED, '--built', exe)
 ok('finished tests, real clicks, a new build: taken', c == 0, o)
 os.utime(os.path.join(JOINED, 'e.c'), (time.time() + 60,) * 2)
 c, o = run('round', 'end', '--session', 'tj', '--nothing-lost', 'x')
@@ -2078,12 +2139,13 @@ join('h2', 'x.c')
 closed('h2', '--later', 'npm test')
 go_all('tj')
 merge = hand_on('Opus-1', 'tj')[1]
-c, o = done('Opus-1', 'merge-1', 'tj', '--tests', 'none: x')
+run('bring', 'Opus-1', 'merge-1', '--session', 'tj')
 note('merge-1', 'merge')
 c2, o2 = done('Opus-1', 'merge-1', 'tj', '--tests', 'none: x')
-ok('a merge cannot skip a test somebody left for it', c2 == 1 and 'npm test' in o2, o2)
+c3, o3 = run('final', '--used', 'Start -> it is blue', '--no-build', 'x', '--session', 'tj')
+ok('the final audit cannot skip a test somebody left for the end', c2 == 0 and c3 == 1 and 'tests were left for the end: npm test.' in o3, o2 + o3)
+ok('the long tests are listed once, for the main session and not for the merge', 'npm test' not in merge and open(os.path.join(BOARD, 'jobs', 'WHOLE.open.md')).read().count('npm test') == 1, merge)
 finish('tj')
-ok('the long tests are listed once, for the merge', merge.count('npm test') == 1 and 'npm test' not in open(os.path.join(BOARD, 'jobs', 'WHOLE.open.md')).read(), merge)
 unlock()
 
 # 4 and 7: clicks, and x of y
@@ -2164,6 +2226,11 @@ ok('hardly any memory, and nothing of ours is running: one goes ahead, nobody wa
 join('m1', 'x.c')
 closed('m1')
 ok('a job handed on gives its place back', not state('tj').get('heavy'), str(state('tj').get('heavy')))
+h2, h3 = holder('m2'), holder('m3')   # still 5 GB free
+ok('one goes ahead, the other stands in line', 'YOURS' in str(heavy('m2', '6', 'page server')) and heavy('m3', '6', 'tests') is None and h3 in state('tj')['heavy_line'], str(state('tj').get('heavy_line')))
+join('m3', 'y.c')
+closed('m3')
+ok('who hands its job on without its turn is out of the line for memory', h3 not in state('tj')['heavy_line'] and h2 in state('tj')['heavy'], str(state('tj').get('heavy_line')))
 mem(40)
 unlock()
 

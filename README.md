@@ -20,8 +20,9 @@ only your tasks: no teams, no head-counts, no minutes.
 - Every builder works in a copy of its own and joins its tested job into the copy of its lane. Whoever finishes gets the next job of the lane at once.
 - A builder that truly can't go on without an unfinished job doesn't wait either: it joins what works, puts the rest back on the list and ends. Whoever finishes the other job goes on with it.
 - When a lane is built, an Opus puts its parts together and checks it, light and quick.
-- Checked lanes are merged in groups of two or three, side by side, each with the tests it touches. Groups become bigger groups the same way. The last few go
-  into the new program, with the whole build and all tests. A lane that breaks its group goes back alone to be repaired; the others go on.
+- Checked lanes are merged in groups of two or three, side by side, each with the tests it touches. Then all groups go straight
+  into the new program, with the whole build. All tests run once after that, while the main session tries the program; after a fix only what failed and the tests of the changed files run again.
+  A lane that breaks its group goes back alone to be repaired; the others go on.
 - A merge is refused without a finished test log, and when lines of any lane got lost.
 - A task that comes after another starts when all of that one is in the new program. The job most others wait for goes first.
 - Nobody copies your program. The copies hold only the files that change, the rest is read from the original. They are deleted as soon as they are in,
@@ -29,6 +30,27 @@ only your tasks: no teams, no head-counts, no minutes.
 - Nothing is added to a working round. What a builder finds on the way is written down for the next round and shown in the report.
 - A builder who is thirty minutes into a job is told to join what works; a check is told to finish after fifteen.
 - Minutes are measured per job, never estimated by anyone. The time left is worked out from the measured ones.
+
+## Three structures
+
+The start box also asks which structure the helpers work in. Lanes run when you tick nothing else. The gate always recommends lanes. Molecules and cells are experiments: in the biggest real test they were slower and dearer than a plain team, the nearest thing to lanes that was tested. It never switches by itself.
+
+| Structure | How it works |
+|---|---|
+| Lanes | As above: every task is a lane, an Opus checks it, lanes are merged. |
+| Molecules | One Opus writes what everything stands on and lists the pieces. All are built at once, and join as soon as they fit. A joint that doesn't fit is repaired by both sides. |
+| Cells | One cell holds the whole job. A part over 300 lines divides, a smaller one is built, only inside its own files. |
+
+The box shows the measured time and cost, and the chart says what the advice rests on.
+Both stand in one block at the top of `gate.py` (THE STRUCTURES). Tasks that have to wait for another one only work in lanes.
+
+In molecules and cells no boss decides what gets in. Checks do:
+
+- Before anybody starts, the main session writes up to ten laws for this job (names, units, what must stay as it is), tests them on your program and shows them to you. The helpers start after your Yes.
+- Every piece has a check, a command that passes only when the piece works. The gate runs it, with the laws and the checks of the pieces around it. A check that also passes without the piece doesn't count.
+- What fails goes to a stronger model with the reason, never back to the same helper. A helper that says its check is wrong doesn't decide that: another one does.
+- Helpers hear only from the pieces they are connected to.
+- At the end all tests run. What fails is shared out by test file among up to four helpers, and one last merge builds and tests the whole.
 
 ## Known weaknesses
 
@@ -82,8 +104,8 @@ it, and it cannot change the steps:
 ## What a round looks like
 
 1. The agent takes your tasks and reads each one back in one line.
-2. It shows the chart, four lines: the tasks, what waits, the helpers, the measured times.
-3. A box comes up: start or change the chart, how much memory, how many helpers at once. Nothing starts before your tick.
+2. It shows the chart, five lines: the tasks and what waits, the helpers, the recommended structure, the measured times.
+3. A box comes up: start or change the chart, how much memory, how many helpers at once, which structure. Nothing starts before your tick.
 4. Scouts cut the tasks into jobs. Builders are added while the scouts still look.
 5. Each lane is checked by an Opus as soon as it is built; checked lanes are merged side by side.
 6. The main session tries the new program, puts it into the real one, explains every time waster the gate measured, and sends the report.
@@ -101,6 +123,7 @@ What the agent runs for you (`python gate.py <command>`):
 | `new <task> <task> ...` | Prints a plan to fill in. |
 | `check plan.json` | Checks the plan, prints the chart and the box. Seven changes or fewer in all: refused, one agent does that alone. |
 | `go plan.json` | Reads your ticks and opens that round. |
+| `laws` | Molecules and cells: tests the laws of the round on the real program and prints them with their box. |
 | `round start --name <round>` | Locks the round. No new task goes in until it ends. |
 | `crew` | Says who to launch or wake now, by the count of jobs that wait. |
 | `watch` | The same, but it waits until somebody is needed or the next line to you is due. |
@@ -108,7 +131,7 @@ What the agent runs for you (`python gate.py <command>`):
 | `amend <job> --note / --after / --covered-by / --settled` | Corrects a job nobody has begun, or takes an open point off the report that a later job settled. |
 | `compare [<folder>]` | After the merge: every changed file the real program does not hold yet, and files that should be gone. |
 | `report` | Takes the agent's own words for the report from one form and prints the report, the same shape every round. |
-| `final [--tests <log>] --used "..." --built <file>` | The proof of the final audit; without a log, the one of the last merge (or its reason why there are no tests). `round end` is refused without it. |
+| `final --tests <log> [--again <log>] --used "..." --built <file>` | The proof of the final audit: one run of all tests, and after a fix a second log of what failed and the tests of the changed files. The report names those files. `round end` is refused without it. |
 | `disk <GB>` | A round starts only with this much free disk space (10 GB until you set it). The report shows what the round's copies took and left. |
 | `ask cancel <task>` / `cancel <task>` | Prints the box / cancels after your Yes. What was built of that task is not merged; is it in the new program already, the gate says so. |
 | `ask on`, `off`, `session`, `schedule`, `agents`, `protected` | Prints the box for that decision. |
@@ -117,7 +140,8 @@ What the agent runs for you (`python gate.py <command>`):
 | `round end` | Ends the round, once its time wasters are explained and its lessons written, and prints the report. |
 | `take`, `join`, `done`, `bring` | What the helpers run: get a job, their turn at files of the lane copy, hand the job on, put checked lanes into their group or the new program. |
 | `share`, `wait`, `heavy`, `claim`, `pin` | What the helpers run: say what a job gives to others, wait for a test log to end, wait for free memory before something big, reserve a shared number, leave a note for the lane. |
-| `python test_gate.py` | Proves the gate's rules in a temp folder. |
+| `recheck` | Molecules and cells, by a helper: asks for another check of its piece. |
+| `python test_gate.py`, `python test_modes.py` | Prove the gate's rules in a temp folder; the second one those of molecules and cells. |
 
 ## Model versions
 
@@ -166,9 +190,13 @@ add-on tool gets a full helper. Each takes job after job of its lane, one that r
 round, and only the lessons that match the plan's `lesson_tags` are printed (rules only).
 More helpers at once finish sooner and cost more: the number you tick is that choice.
 
+`round end` counts the tokens itself, from the transcripts Claude Code keeps on your PC: every message once, between your go and the end, the main session and re-reading
+included. The report shows the total and its list price in one line. The rows for `rounds.md` split it by model, by scouting, building, checking, merging and leading, and
+show the price per finished job next to earlier rounds. The prices stand in `PRICES` in `gate.py` (price page of 2026-12-26); a model that is not there is named and left out of the $.
+
 ## Tested on
 
-- Windows 11 with Python 3.12: 547 test cases pass (2026-12-23).
+- Windows 11 with Python 3.12: 555 test cases pass (2026-12-26).
 - Linux (WSL2) with Python 3.13: 540 test cases pass (2026-12-23).
 - Mac: never run. The memory read for Mac is untried.
 
